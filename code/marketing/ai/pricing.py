@@ -49,7 +49,8 @@ PRICING_SOURCE_NOTE = (
 
 # Preferred pilot model: affordable multimodal, listed on official pricing page.
 # gemini-2.0-flash was shut down 2026-06-01 per Google deprecations docs.
-SELECTED_PILOT_MODEL = "gemini-2.5-flash-lite"
+# gemini-2.5-flash-lite is blocked for new API users (404); Google directs to 3.5-flash-lite.
+SELECTED_PILOT_MODEL = "gemini-3.5-flash-lite"
 SELECTED_PILOT_FALLBACK_MODEL = "gemini-3.1-flash-lite"
 
 

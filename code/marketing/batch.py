@@ -272,8 +272,12 @@ def run_batch(
         provider_cfg.allow_paid_calls = True
 
     shared_usage = usage_tracker or UsageTracker()
-    spend_guard: SpendGuard | None = None
-    if cfg.max_model_calls is not None or cfg.max_estimated_cost_usd is not None:
+    # Prefer an already-attached SpendGuard (e.g. shared smoke+pilot budget).
+    existing_guard = getattr(provider, "spend_guard", None) if provider is not None else None
+    spend_guard: SpendGuard | None = existing_guard
+    if spend_guard is None and (
+        cfg.max_model_calls is not None or cfg.max_estimated_cost_usd is not None
+    ):
         model_for_guard = cfg.model or provider_cfg.model
         if cfg.max_estimated_cost_usd is not None and not pricing_known(model_for_guard):
             raise RuntimeError(
@@ -286,6 +290,17 @@ def run_batch(
             max_estimated_cost_usd=cfg.max_estimated_cost_usd,
             model=model_for_guard,
         )
+    elif spend_guard is not None:
+        # Keep shared counters; tighten caps if batch requests stricter limits.
+        if cfg.max_model_calls is not None:
+            spend_guard.max_model_calls = cfg.max_model_calls
+        if cfg.max_estimated_cost_usd is not None:
+            if not pricing_known(spend_guard.model or cfg.model or provider_cfg.model):
+                raise RuntimeError(
+                    "max_estimated_cost_usd was set but pricing is unknown for "
+                    f"model={spend_guard.model!r}."
+                )
+            spend_guard.max_estimated_cost_usd = cfg.max_estimated_cost_usd
 
     if provider is None:
         provider = create_provider(provider_cfg, usage=shared_usage, spend_guard=spend_guard)
