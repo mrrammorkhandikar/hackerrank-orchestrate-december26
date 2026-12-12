@@ -16,8 +16,9 @@ from typing import Any
 import re
 
 from .ai.config import load_provider_config
+from .ai.fallback import DeterministicFallbackProvider
 from .ai.provider import AIProvider, create_provider
-from .ai.usage import UsageTracker
+from .ai.usage import UsageTracker, set_active_case_id
 from .ai_interpret import interpret_request_with_ai
 from .ai_synthesize import merge_creative_notes, synthesize_plan_with_ai
 from .comparisons import collect_analyzed_comparisons_for_case
@@ -29,6 +30,7 @@ from .paths import DatasetPaths
 from .peers import analyze_peers_for_case
 from .propose import propose_from_request_signals
 from .recommendations import build_creative_recommendations, public_recommendation
+from .routing import RouteDecision, classify_case_route
 from .trace import CaseTrace
 from .validate_claims import collect_known_ids_for_case, validate_output_record
 
@@ -269,6 +271,10 @@ def run_case_pipeline(
     use_multimodal: bool = False,
     use_ai_synthesis: bool = True,
     inspect_peer_media: bool = False,
+    ai_routing: str = "off",
+    route_override: RouteDecision | None = None,
+    force_deterministic_provider: bool = False,
+    lock_financial_allocations: bool = True,
     trace_dir: Path | None = None,
 ) -> PlanRecord:
     dataset = paths or DatasetPaths.from_repo_root()
@@ -284,10 +290,60 @@ def run_case_pipeline(
         usage = UsageTracker()
         prov = create_provider(cfg, usage=usage)
     trace = CaseTrace(case_id=case_id, provider=prov.name, model=cfg.model, mode=None)
+    set_active_case_id(case_id)
 
     try:
         ctx = build_case_context(case_id, paths=dataset, evidence=store, prefer_sample=prefer_sample)
         brief_text = ctx.brief.markdown if ctx.brief else ""
+        route = route_override
+        if route is None and ai_routing == "targeted":
+            route = classify_case_route(ctx)
+        elif route is None and ai_routing == "always":
+            route = RouteDecision(
+                mode="ai",
+                reasons=["routing_mode_always"],
+                use_multimodal=use_multimodal,
+                use_ai_interpretation=use_ai_interpretation,
+                use_ai_synthesis=use_ai_synthesis,
+                inspect_peer_media=inspect_peer_media,
+            )
+        elif route is None:
+            route = RouteDecision(
+                mode="deterministic" if force_deterministic_provider else ("ai" if use_multimodal or use_ai_synthesis else "deterministic"),
+                reasons=["explicit_pipeline_flags"],
+                use_multimodal=use_multimodal,
+                use_ai_interpretation=use_ai_interpretation,
+                use_ai_synthesis=use_ai_synthesis,
+                inspect_peer_media=inspect_peer_media,
+            )
+
+        if ai_routing == "targeted":
+            use_ai_interpretation = route.use_ai_interpretation
+            use_multimodal = bool(route.use_multimodal and route.use_live_ai and not force_deterministic_provider)
+            use_ai_synthesis = bool(route.use_ai_synthesis and route.use_live_ai and not force_deterministic_provider)
+            inspect_peer_media = bool(route.inspect_peer_media and route.use_live_ai and not force_deterministic_provider)
+            if not route.use_live_ai or force_deterministic_provider:
+                use_multimodal = False
+                use_ai_synthesis = False
+
+        # Deterministic-routed / forced-fallback cases must not spend live Gemini slots.
+        live_ai = route.use_live_ai and not force_deterministic_provider
+        if not live_ai and getattr(prov, "name", "") not in {"deterministic_fallback", "fallback", "none", "mock"}:
+            det_cfg = load_provider_config(repo_root=dataset.repo_root)
+            det_cfg.provider = "fallback"
+            det_cfg.allow_paid_calls = False
+            prov = DeterministicFallbackProvider(det_cfg, usage=usage, spend_guard=None)
+            trace.fallback_decisions.append("provider_switched_to_deterministic_fallback_for_route")
+
+        trace.provider = prov.name
+        trace.routing = route.as_dict()
+        trace.routing["force_deterministic_provider"] = force_deterministic_provider
+        trace.routing["live_ai_effective"] = live_ai and getattr(prov, "name", "") not in {
+            "deterministic_fallback",
+            "fallback",
+            "none",
+        }
+
         trace.input_request = {
             "case_id": ctx.request.case_id,
             "campaign_id": ctx.request.campaign_id,
@@ -309,6 +365,11 @@ def run_case_pipeline(
             {"case_id": case_id},
             result_summary={"scopes": len(ctx.scopes), "campaign_ads": len(ctx.campaign_ads)},
         )
+        trace.record_tool(
+            "classify_route",
+            {"case_id": case_id, "ai_routing": ai_routing},
+            result_summary=route.as_dict(),
+        )
 
         external_payload = None
         interpret_mode = "skipped"
@@ -324,14 +385,24 @@ def run_case_pipeline(
                     "validation_errors": interp.validation_errors[:5],
                 },
             )
-            # Only pass AI extras that survived validation; columns/regex remain authoritative.
+            # Validated AI extras — applied only when financial lock is disabled.
             external_payload = interp.constraints.as_dict()
 
-        decision = decide_for_context(ctx, store, external_constraints=external_payload)
+        # Phase 6D default: deterministic engine remains authoritative for money fields.
+        # AI interpretation is still traced; funding overlays require lock_financial_allocations=False
+        # plus source-excerpt validation (not used for the hybrid submission path).
+        applied_external = None if lock_financial_allocations else external_payload
+        decision = decide_for_context(ctx, store, external_constraints=applied_external)
+        if lock_financial_allocations and external_payload is not None:
+            trace.fallback_decisions.append(
+                "financial_lock=on; AI interpretation recorded but not applied to allocations/metrics"
+            )
         trace.constraint_interpretation = {
             "applied": list(decision.applied_constraints or [])[:12],
             "unresolved": list(decision.unresolved_constraints or [])[:12],
             "interpret_mode": interpret_mode,
+            "financial_lock": lock_financial_allocations,
+            "ai_constraints_applied": applied_external is not None,
         }
         trace.candidate_classifications = {
             f"{getattr(s, 'ad_id', '?')}@{getattr(s, 'scope_id', '?')}": getattr(s, "classification", "")
@@ -598,6 +669,9 @@ def run_case_pipeline(
                 "synthesis_mode": synthesis_mode,
                 "use_multimodal": use_multimodal,
                 "peer_count": len(peer_assessments),
+                "routing": route.as_dict(),
+                "live_ai": bool(trace.routing.get("live_ai_effective")),
+                "force_deterministic_provider": force_deterministic_provider,
             },
         )
 
@@ -628,13 +702,17 @@ def run_case_pipeline(
                     known_ids=known,
                 )
 
-        trace.apply_usage(usage)
+        # Per-case attribution only — never dump the shared cumulative tracker.
+        case_usage = usage.as_dict_for_case(case_id)
+        trace.apply_usage(case_usage, case_id=case_id)
         # Deterministic fallback / no live calls → report zero model calls.
         if interpret_mode == "deterministic_fallback" and not use_multimodal:
             # Usage tracker may still record fallback events with source=none; model_calls already excludes those.
             trace.fallback_decisions.append("interpret_mode=deterministic_fallback; no live multimodal")
         if interpret_mode and interpret_mode != "live":
             trace.fallback_decisions.append(f"provider_mode={interpret_mode}")
+        if force_deterministic_provider:
+            trace.fallback_decisions.append("force_deterministic_provider=true")
         trace.validation = validation.as_dict()
         trace.evidence_ids = [r["source_id"] for r in record.evidence_refs_json[:50]]
         trace.final_result = {
@@ -652,8 +730,9 @@ def run_case_pipeline(
             trace.write_json(Path(trace_dir) / f"{case_id}.json")
 
         record.meta["validation"] = validation.as_dict()
-        record.meta["usage"] = usage.as_dict()
+        record.meta["usage"] = case_usage
         return record
     finally:
+        set_active_case_id(None)
         if owns:
             store.close()

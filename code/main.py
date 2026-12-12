@@ -102,6 +102,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Enable AI/constraint interpretation layer (default: true; falls back deterministically)",
     )
+    p.add_argument(
+        "--ai-routing",
+        choices=["off", "targeted", "always"],
+        default="off",
+        help="Hybrid AI routing: off (flags only), targeted (feature-based), always (all cases live-capable)",
+    )
     p.add_argument("--trace-dir", type=Path, default=None, help="Directory for per-case runtime traces")
     p.add_argument("--checkpoint-dir", type=Path, default=None, help="Directory for per-case checkpoints")
     p.add_argument("--resume", action="store_true", help="Resume from compatible checkpoints")
@@ -172,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         use_ai_interpretation=bool(args.ai_interpretation),
         use_multimodal=bool(args.multimodal),
         deterministic=bool(args.deterministic),
+        ai_routing=str(args.ai_routing),
         max_workers=int(args.max_concurrency),
         max_retries=int(args.max_retries),
         dry_run=bool(args.dry_run),

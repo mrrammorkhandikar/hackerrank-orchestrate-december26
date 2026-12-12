@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-SOLUTION_VERSION = "phase6c.0.1"
-PROMPT_VERSION = "phase6c-rationale-v1"
+SOLUTION_VERSION = "phase6d.0.1"
+PROMPT_VERSION = "phase6d-rationale-v1"
 CHECKPOINT_SCHEMA_VERSION = 1

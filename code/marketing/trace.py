@@ -41,6 +41,7 @@ class CaseTrace:
     cache_hits: int = 0
     estimated_cost_usd: float | None = None
     usage_source: str = "none"
+    routing: dict[str, Any] = field(default_factory=dict)
     validation: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     retries: int = 0
@@ -54,13 +55,24 @@ class CaseTrace:
             ToolCallTrace(name=name, arguments=safe_args, result_summary=result_summary, error=error)
         )
 
-    def apply_usage(self, usage: UsageTracker) -> None:
-        self.model_calls = usage.model_call_count
-        self.input_tokens = usage.input_tokens
-        self.output_tokens = usage.output_tokens
-        self.cache_hits = sum(1 for e in usage.events if e.cache_hit)
-        self.estimated_cost_usd = usage.estimated_cost_usd()
-        sources = {e.usage_source for e in usage.events if e.usage_source}
+    def apply_usage(self, usage: UsageTracker | dict[str, Any], *, case_id: str | None = None) -> None:
+        """Apply per-case usage only. Never pass a shared cumulative tracker without case_id."""
+        if isinstance(usage, dict):
+            summary = usage
+        elif case_id:
+            summary = usage.as_dict_for_case(case_id)
+        else:
+            summary = usage.as_dict()
+        self.model_calls = int(summary.get("model_calls") or 0)
+        self.input_tokens = int(summary.get("input_tokens") or 0)
+        self.output_tokens = int(summary.get("output_tokens") or 0)
+        self.cache_hits = int(summary.get("cache_hits") or 0)
+        self.estimated_cost_usd = summary.get("estimated_cost_usd")
+        sources = {
+            str(e.get("usage_source"))
+            for e in (summary.get("events") or [])
+            if isinstance(e, dict) and e.get("usage_source")
+        }
         if not sources or sources == {"none"}:
             self.usage_source = "none"
         elif "provider_reported" in sources:
@@ -100,6 +112,7 @@ class CaseTrace:
             "cache_hits": self.cache_hits,
             "estimated_cost_usd": self.estimated_cost_usd,
             "usage_source": self.usage_source,
+            "routing": self.routing,
             "validation": self.validation,
             "errors": list(self.errors),
             "retries": self.retries,

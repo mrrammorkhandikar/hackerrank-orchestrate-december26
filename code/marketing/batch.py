@@ -15,15 +15,18 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .ai.config import ProviderConfig, load_provider_config
+from .ai.fallback import DeterministicFallbackProvider
 from .ai.pricing import pricing_known
 from .ai.provider import AIProvider, AIProviderError, create_provider
 from .ai.spend_guard import SpendGuard
-from .ai.usage import UsageTracker
+from .ai.usage import UsageEvent, UsageTracker, set_active_case_id
+from .ai.usage_ledger import UsageLedger
 from .csv_serialize import CsvSerializationError, validate_output_csv, write_output_csv_atomic
 from .evidence import EvidenceStore
 from .paths import DatasetPaths
 from .pipeline import PlanRecord, run_case_pipeline
 from .requests_loader import load_sample_requests, load_scored_requests
+from .routing import ROUTING_VERSION
 from .version import CHECKPOINT_SCHEMA_VERSION, PROMPT_VERSION, SOLUTION_VERSION
 
 
@@ -57,6 +60,7 @@ class BatchConfig:
     max_model_calls: int | None = None
     max_estimated_cost_usd: float | None = None
     allow_paid: bool = False
+    ai_routing: str = "off"  # off | targeted | always
     solution_version: str = SOLUTION_VERSION
     prompt_version: str = PROMPT_VERSION
 
@@ -72,6 +76,8 @@ class CaseRunResult:
     usage: dict[str, Any] = field(default_factory=dict)
     fallback_reason: str | None = None
     elapsed_seconds: float = 0.0
+    retry_history: list[dict[str, Any]] = field(default_factory=list)
+    routing: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -97,6 +103,8 @@ def config_fingerprint(cfg: BatchConfig, provider_cfg: ProviderConfig) -> dict[s
         "use_ai_interpretation": cfg.use_ai_interpretation,
         "use_multimodal": cfg.use_multimodal,
         "deterministic": cfg.deterministic,
+        "ai_routing": cfg.ai_routing,
+        "routing_version": ROUTING_VERSION if cfg.ai_routing != "off" else None,
         "provider": cfg.provider_name or provider_cfg.resolved_provider_name(),
         "model": cfg.model or provider_cfg.model,
         "allow_paid": cfg.allow_paid or provider_cfg.allow_paid_calls,
@@ -154,7 +162,16 @@ class CheckpointStore:
             return None
         return data
 
-    def save_success(self, case_id: str, record: PlanRecord, usage: dict[str, Any]) -> None:
+    def save_success(
+        self,
+        case_id: str,
+        record: PlanRecord,
+        usage: dict[str, Any],
+        *,
+        retry_history: list[dict[str, Any]] | None = None,
+        routing: dict[str, Any] | None = None,
+        fallback_reason: str | None = None,
+    ) -> None:
         payload = {
             "schema_version": CHECKPOINT_SCHEMA_VERSION,
             "dataset_hash": self.dataset_hash,
@@ -175,10 +192,21 @@ class CheckpointStore:
             },
             "usage": usage,
             "usage_counted": True,
+            "retry_history": list(retry_history or []),
+            "routing": dict(routing or {}),
+            "fallback_reason": fallback_reason,
         }
         self._atomic_write(self.path_for(case_id), payload)
 
-    def save_failure(self, case_id: str, error: str, retries: int) -> None:
+    def save_failure(
+        self,
+        case_id: str,
+        error: str,
+        retries: int,
+        *,
+        retry_history: list[dict[str, Any]] | None = None,
+        usage: dict[str, Any] | None = None,
+    ) -> None:
         payload = {
             "schema_version": CHECKPOINT_SCHEMA_VERSION,
             "dataset_hash": self.dataset_hash,
@@ -186,11 +214,35 @@ class CheckpointStore:
             "case_id": case_id,
             "success": False,
             "saved_at": datetime.now(timezone.utc).isoformat(),
-            "error": error,
+            "error": _redact_text(error),
             "retries": retries,
+            "retry_history": list(retry_history or []),
+            "usage": dict(usage or {}),
             "usage_counted": False,
         }
         self._atomic_write(self.path_for(case_id), payload)
+
+
+def _redact_text(message: str) -> str:
+    import re
+
+    text = str(message or "")
+    text = re.sub(r"(?i)(api[_-]?key|token|bearer|authorization)\s*[:=]\s*\S+", r"\1=***", text)
+    text = re.sub(r"AIza[0-9A-Za-z\-_]{10,}", "AIza***", text)
+    text = re.sub(r"sk-[A-Za-z0-9]{10,}", "sk-***", text)
+    return text[:2000]
+
+
+def _budget_available(spend_guard: SpendGuard | None, cfg: BatchConfig) -> bool:
+    if spend_guard is None:
+        return True
+    snap = spend_guard.snapshot()
+    if cfg.max_model_calls is not None and int(snap["model_calls_used"] or 0) >= cfg.max_model_calls:
+        return False
+    if cfg.max_estimated_cost_usd is not None:
+        if float(snap["cost_used_usd"] or 0.0) >= float(cfg.max_estimated_cost_usd):
+            return False
+    return True
 
 
 def _plan_from_checkpoint(data: dict[str, Any]) -> PlanRecord:
@@ -272,6 +324,19 @@ def run_batch(
         provider_cfg.allow_paid_calls = True
 
     shared_usage = usage_tracker or UsageTracker()
+    ledger: UsageLedger | None = None
+    spend_persist: Path | None = None
+    if checkpoint_dir is not None:
+        ck_root = Path(checkpoint_dir)
+        ck_root.mkdir(parents=True, exist_ok=True)
+        ledger = UsageLedger(ck_root / "usage_ledger.json")
+        spend_persist = ck_root / "spend_guard.json"
+        if resume:
+            # Restore historical usage so resume reports/accounting stay coherent.
+            # Skip events already present when the same tracker instance is reused.
+            if not shared_usage.events:
+                ledger.load_into(shared_usage)
+
     # Prefer an already-attached SpendGuard (e.g. shared smoke+pilot budget).
     existing_guard = getattr(provider, "spend_guard", None) if provider is not None else None
     spend_guard: SpendGuard | None = existing_guard
@@ -285,7 +350,8 @@ def run_batch(
                 f"model={model_for_guard!r}. Refusing to start paid/live batch "
                 "rather than claiming an unenforceable dollar cap."
             )
-        spend_guard = SpendGuard(
+        spend_guard = SpendGuard.load_or_create(
+            persist_path=spend_persist if resume or checkpoint_dir is not None else None,
             max_model_calls=cfg.max_model_calls,
             max_estimated_cost_usd=cfg.max_estimated_cost_usd,
             model=model_for_guard,
@@ -301,6 +367,10 @@ def run_batch(
                     f"model={spend_guard.model!r}."
                 )
             spend_guard.max_estimated_cost_usd = cfg.max_estimated_cost_usd
+        if spend_persist is not None and spend_guard.persist_path is None:
+            spend_guard.persist_path = spend_persist
+            if resume and Path(spend_persist).is_file():
+                spend_guard.restore(json.loads(Path(spend_persist).read_text(encoding="utf-8")))
 
     if provider is None:
         provider = create_provider(provider_cfg, usage=shared_usage, spend_guard=spend_guard)
@@ -310,9 +380,14 @@ def run_batch(
         if spend_guard is not None:
             provider.spend_guard = spend_guard
 
+    # Deterministic provider used when live budget is exhausted or AI case fails over.
+    det_cfg = load_provider_config(repo_root=dataset.repo_root)
+    det_cfg.provider = "fallback"
+    det_cfg.allow_paid_calls = False
+    deterministic_provider = DeterministicFallbackProvider(det_cfg, usage=shared_usage, spend_guard=None)
+
     # Honest reporting when live was requested but fallback is used.
     mode_change: str | None = None
-    requested = (cfg.provider_name or "deterministic/fallback").lower()
     actual = getattr(provider, "name", "unknown")
     if cfg.deterministic is False and actual in {"fallback", "deterministic_fallback", "none"}:
         mode_change = f"Requested live/non-deterministic provider but resolved to {actual}"
@@ -334,19 +409,9 @@ def run_batch(
 
     get_store = _thread_local_store_factory(dataset)
     results: dict[str, CaseRunResult] = {}
-    lock = threading.Lock()
-
-    def _budget_ok() -> bool:
-        if spend_guard is None:
-            return True
-        snap = spend_guard.snapshot()
-        if cfg.max_model_calls is not None and int(snap["model_calls_used"] or 0) >= cfg.max_model_calls:
-            return False
-        if cfg.max_estimated_cost_usd is not None:
-            # Compare against actual settled spend; pre-request reserve happens in SpendGuard.
-            if float(snap["cost_used_usd"] or 0.0) >= float(cfg.max_estimated_cost_usd):
-                return False
-        return True
+    live_disabled = threading.Event()
+    if not _budget_available(spend_guard, cfg):
+        live_disabled.set()
 
     def run_one(case_id: str) -> CaseRunResult:
         t0 = time.perf_counter()
@@ -354,7 +419,7 @@ def run_batch(
             cached = checkpoints.load(case_id)
             if cached is not None:
                 plan = _plan_from_checkpoint(cached)
-                # Do not re-count checkpoint usage toward paid totals.
+                # Do not re-count checkpoint usage toward paid totals or the ledger.
                 return CaseRunResult(
                     case_id=case_id,
                     success=True,
@@ -362,6 +427,9 @@ def run_batch(
                     from_checkpoint=True,
                     usage=dict(cached.get("usage") or {}),
                     elapsed_seconds=time.perf_counter() - t0,
+                    retry_history=list(cached.get("retry_history") or []),
+                    routing=dict(cached.get("routing") or plan.meta.get("routing") or {}),
+                    fallback_reason=cached.get("fallback_reason"),
                 )
 
         if cfg.dry_run:
@@ -385,28 +453,56 @@ def run_batch(
 
         last_error: str | None = None
         retries = 0
+        retry_history: list[dict[str, Any]] = []
+        fallback_reason: str | None = mode_change
+        force_deterministic = live_disabled.is_set() or cfg.deterministic
+
         while retries <= cfg.max_retries:
-            if not _budget_ok():
-                last_error = "Model call / cost budget exhausted"
-                break
+            allow_live = (
+                not force_deterministic
+                and not live_disabled.is_set()
+                and _budget_available(spend_guard, cfg)
+            )
+            if not allow_live and not force_deterministic:
+                # Global live budget hit: finish remaining cases deterministically.
+                live_disabled.set()
+                force_deterministic = True
+                fallback_reason = "live_budget_exhausted_deterministic_fallback"
             try:
                 store = get_store()
+                set_active_case_id(case_id)
                 plan = run_case_pipeline(
                     case_id,
                     paths=dataset,
                     evidence=store,
-                    provider=provider,
+                    provider=provider if allow_live else deterministic_provider,
                     prefer_sample=cfg.prefer_sample,
                     use_ai_interpretation=cfg.use_ai_interpretation,
-                    use_multimodal=cfg.use_multimodal,
+                    use_multimodal=cfg.use_multimodal and allow_live,
+                    use_ai_synthesis=allow_live or cfg.ai_routing == "off",
+                    ai_routing=cfg.ai_routing,
+                    force_deterministic_provider=not allow_live,
+                    lock_financial_allocations=True,
                     trace_dir=trace_dir,
                 )
                 usage = dict(plan.meta.get("usage") or {})
-                # Call/cost budgets are enforced pre-request via provider.spend_guard.
+                routing = dict(plan.meta.get("routing") or {})
                 if mode_change:
                     plan.meta["provider_mode_change"] = mode_change
+                if force_deterministic and cfg.ai_routing == "targeted":
+                    plan.meta["live_ai_fallback"] = fallback_reason or "deterministic_execution"
                 if checkpoints is not None:
-                    checkpoints.save_success(case_id, plan, usage)
+                    checkpoints.save_success(
+                        case_id,
+                        plan,
+                        usage,
+                        retry_history=retry_history,
+                        routing=routing,
+                        fallback_reason=fallback_reason,
+                    )
+                if ledger is not None:
+                    events = [UsageEvent.from_dict(e) for e in (usage.get("events") or [])]
+                    ledger.append_events(events, case_id=case_id, mark_completed=True)
                 return CaseRunResult(
                     case_id=case_id,
                     success=True,
@@ -414,30 +510,99 @@ def run_batch(
                     retries=retries,
                     usage=usage,
                     elapsed_seconds=time.perf_counter() - t0,
-                    fallback_reason=mode_change,
+                    fallback_reason=fallback_reason,
+                    retry_history=list(retry_history),
+                    routing=routing,
                 )
             except AIProviderError as exc:
-                last_error = str(exc)
+                last_error = _redact_text(str(exc))
+                retry_history.append(
+                    {
+                        "attempt": retries + 1,
+                        "error": last_error,
+                        "retryable": bool(getattr(exc, "retryable", False)),
+                        "at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                if ledger is not None:
+                    ledger.record_failed_attempt(
+                        case_id=case_id,
+                        error=last_error,
+                        attempt=retries + 1,
+                        retries=retries,
+                    )
                 retries += 1
+                # Only SpendGuard / hard dollar-call caps disable live globally.
+                # Do NOT treat provider RESOURCE_EXHAUSTED (rate-limit) as a global kill.
+                lower_err = last_error.lower()
+                spend_cap_hit = (
+                    "model call budget exhausted" in lower_err
+                    or "estimated api cost budget would be exceeded" in lower_err
+                    or "hard spending cap" in lower_err
+                )
+                if spend_cap_hit:
+                    live_disabled.set()
+                    force_deterministic = True
+                    fallback_reason = "live_budget_exhausted_deterministic_fallback"
+                    continue
                 if not getattr(exc, "retryable", False) or retries > cfg.max_retries:
+                    # AI-routed live failure: validated deterministic fallback for this case only.
+                    if not force_deterministic and cfg.ai_routing in {"targeted", "always"}:
+                        force_deterministic = True
+                        fallback_reason = f"live_ai_error_fallback:{last_error[:180]}"
+                        continue
                     break
-                time.sleep(cfg.retry_backoff_seconds * retries)
+                # Rate-limit / transient: wait longer before retry (Free Tier ~15 RPM).
+                delay = cfg.retry_backoff_seconds * retries
+                if "429" in lower_err or "rate" in lower_err or "resource_exhausted" in lower_err:
+                    delay = max(delay, 15.0 * retries)
+                time.sleep(delay)
             except Exception as exc:  # noqa: BLE001 — capture per-case failure without aborting batch
-                last_error = f"{type(exc).__name__}: {exc}"
+                last_error = _redact_text(f"{type(exc).__name__}: {exc}")
+                retry_history.append(
+                    {
+                        "attempt": retries + 1,
+                        "error": last_error,
+                        "retryable": "locked" in last_error.lower() or "timeout" in last_error.lower(),
+                        "at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                if ledger is not None:
+                    ledger.record_failed_attempt(
+                        case_id=case_id,
+                        error=last_error,
+                        attempt=retries + 1,
+                        retries=retries,
+                    )
                 retries += 1
-                # Non-provider errors: limited retry only for likely transient IO.
                 if "locked" not in last_error.lower() and "timeout" not in last_error.lower():
+                    if not force_deterministic and cfg.ai_routing in {"targeted", "always"}:
+                        force_deterministic = True
+                        fallback_reason = f"case_error_fallback:{last_error[:180]}"
+                        continue
                     break
                 time.sleep(cfg.retry_backoff_seconds * retries)
+            finally:
+                set_active_case_id(None)
 
+        case_usage = shared_usage.as_dict_for_case(case_id)
         if checkpoints is not None:
-            checkpoints.save_failure(case_id, last_error or "unknown", retries)
+            checkpoints.save_failure(
+                case_id,
+                last_error or "unknown",
+                retries,
+                retry_history=retry_history,
+                usage=case_usage,
+            )
         return CaseRunResult(
             case_id=case_id,
             success=False,
             error=last_error or "unknown error",
             retries=retries,
             elapsed_seconds=time.perf_counter() - t0,
+            usage=case_usage,
+            retry_history=list(retry_history),
+            fallback_reason=fallback_reason,
         )
 
     workers = max(1, min(int(cfg.max_workers), len(case_ids) or 1))
@@ -482,13 +647,29 @@ def run_batch(
             if not incomplete:
                 validate_output_csv(out_path, expected_case_ids=list(case_ids))
 
-    # Aggregate usage excluding resumed checkpoints (already counted historically).
+    # Aggregate usage from the shared tracker (includes restored ledger on resume).
+    # Per-case usage dicts are deltas attributed by case_id — do not sum cumulative traces.
     fresh_usage_events = []
     for cid in case_ids:
         r = results[cid]
         if r.from_checkpoint:
             continue
-        fresh_usage_events.append(r.usage)
+        fresh_usage_events.append({"case_id": cid, **(r.usage or {})})
+
+    routing_counts = {"ai": 0, "deterministic": 0, "unknown": 0, "fallback": 0}
+    for cid in case_ids:
+        r = results[cid]
+        mode = (r.routing or {}).get("mode")
+        if not mode and r.record is not None:
+            mode = (r.record.meta.get("routing") or {}).get("mode")
+        if r.fallback_reason and "fallback" in str(r.fallback_reason):
+            routing_counts["fallback"] += 1
+        if mode == "ai":
+            routing_counts["ai"] += 1
+        elif mode == "deterministic":
+            routing_counts["deterministic"] += 1
+        else:
+            routing_counts["unknown"] += 1
 
     elapsed = time.perf_counter() - started
     return BatchResult(
@@ -503,6 +684,10 @@ def run_batch(
             "fresh_case_usage": fresh_usage_events,
             "resumed_cases": [cid for cid, r in results.items() if r.from_checkpoint],
             "mode_change": mode_change,
+            "spend_guard": spend_guard.snapshot() if spend_guard is not None else None,
+            "routing_counts": routing_counts,
+            "live_disabled": live_disabled.is_set(),
+            "note": "Per-case usage is case_id-attributed; do not sum cumulative trace totals.",
         },
         elapsed_seconds=elapsed,
         output_path=out_path,

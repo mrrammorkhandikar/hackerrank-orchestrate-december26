@@ -235,19 +235,28 @@ def verify_agent_metrics_against_db(
     result = IndependentCheckResult()
     by_key: dict[tuple[str, str], Mapping[str, Any]] = {}
     for entry in agent_metrics:
-        ad = str(entry.get("ad_variant_id") or "")
-        scope = entry.get("scope") or {}
-        sid = str(scope.get("scope_id") if isinstance(scope, dict) else entry.get("scope_id") or "")
-        by_key[(ad, sid)] = entry
+        ad = str(entry.get("ad_variant_id") or entry.get("ad_id") or "").strip()
+        scope = entry.get("scope")
+        if isinstance(scope, dict):
+            sid = str(scope.get("scope_id") or "").strip()
+        else:
+            sid = str(entry.get("scope_id") or "").strip()
+        if ad and sid:
+            by_key[(ad, sid)] = entry
 
     for ad_id, scope_id in sorted(funded_keys):
+        if not ad_id or not scope_id:
+            result.hard(
+                f"Independent check: refusing empty funded key ad_id={ad_id!r} scope_id={scope_id!r}"
+            )
+            continue
         recomputed = recompute_placement_metrics(
             store, request=request, ad_id=ad_id, scope_id=scope_id
         )
         result.computed[f"{ad_id}@{scope_id}"] = recomputed
         agent = by_key.get((ad_id, scope_id))
         if agent is None:
-            result.soft(f"Independent check: missing agent metric row for {ad_id}@{scope_id}")
+            result.hard(f"Independent check: missing agent metric row for {ad_id}@{scope_id}")
             continue
 
         a_pri = agent.get("primary") or {}

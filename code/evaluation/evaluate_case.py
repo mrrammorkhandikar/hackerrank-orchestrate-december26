@@ -51,20 +51,23 @@ def _parse_json_field(record: Mapping[str, Any], name: str) -> list[dict[str, An
 
 
 def _alloc_key(item: dict[str, Any]) -> tuple[str, str, Decimal]:
-    ad = str(item.get("ad_variant_id") or item.get("ad_id") or "")
+    ad = str(item.get("ad_variant_id") or item.get("ad_id") or "").strip()
     scope = item.get("scope")
     if isinstance(scope, dict):
-        sid = str(scope.get("scope_id") or "")
+        sid = str(scope.get("scope_id") or "").strip()
     else:
-        sid = str(item.get("scope_id") or "")
+        sid = str(item.get("scope_id") or "").strip()
     amount = _dec(item.get("allocation_usd")) or Decimal("0")
     return ad, sid, amount
 
 
 def _metric_key(entry: dict[str, Any]) -> tuple[str, str]:
-    ad = str(entry.get("ad_variant_id") or "")
-    scope = entry.get("scope") or {}
-    sid = str(scope.get("scope_id") if isinstance(scope, dict) else "")
+    ad = str(entry.get("ad_variant_id") or entry.get("ad_id") or "").strip()
+    scope = entry.get("scope")
+    if isinstance(scope, dict):
+        sid = str(scope.get("scope_id") or "").strip()
+    else:
+        sid = str(entry.get("scope_id") or "").strip()
     return ad, sid
 
 
@@ -274,11 +277,27 @@ def evaluate_case_record(
 
         # --- Reasoning dimension: DB-recomputed metrics (authoritative for values) ---
         funded_agent_keys = {(a, s) for a, s, amt in agent_set if amt > 0}
+        # Reject empty scope-keys before independent checks so we never emit hollow "@" notes.
+        valid_funded_keys: set[tuple[str, str]] = set()
+        for ad_id, scope_id in sorted(funded_agent_keys):
+            if not ad_id or not scope_id:
+                metric_discrepancies.append(
+                    {"type": "malformed_funded_key", "ad_scope": f"{ad_id}@{scope_id}"}
+                )
+                reasoning_v = Verdict.FAIL
+                hard_violation = True
+                reasons.append(
+                    f"Malformed funded allocation key (empty ad_id or scope_id): {ad_id!r}@{scope_id!r}"
+                )
+                severity = max_severity(severity, "critical")
+                continue
+            valid_funded_keys.add((ad_id, scope_id))
+
         metric_check = verify_agent_metrics_against_db(
             store,
             request=request,
             agent_metrics=metrics,
-            funded_keys=funded_agent_keys,
+            funded_keys=valid_funded_keys,
         )
         for err in metric_check.hard_errors:
             reasoning_v = Verdict.FAIL
@@ -294,16 +313,16 @@ def evaluate_case_record(
             reasoning_v = Verdict.PARTIAL if reasoning_v == Verdict.PASS else reasoning_v
             severity = max_severity(severity, "medium")
 
-        # Every funded agent placement must have a metric row.
+        # Every well-formed funded placement must have a metric row.
         agent_metrics = {_metric_key(m): m for m in metrics}
-        for key in sorted(funded_agent_keys):
-            if key not in agent_metrics:
+        for ad_id, scope_id in sorted(valid_funded_keys):
+            if (ad_id, scope_id) not in agent_metrics:
                 metric_discrepancies.append(
-                    {"type": "missing_metric", "ad_scope": f"{key[0]}@{key[1]}"}
+                    {"type": "missing_metric", "ad_scope": f"{ad_id}@{scope_id}"}
                 )
-                reasoning_v = Verdict.PARTIAL if reasoning_v == Verdict.PASS else reasoning_v
-                reasons.append(f"Missing decision metric for {key[0]}@{key[1]}")
-                severity = max_severity(severity, "medium")
+                reasoning_v = Verdict.FAIL
+                reasons.append(f"Missing required decision metric for {ad_id}@{scope_id}")
+                severity = max_severity(severity, "high")
 
         # Zero-denominator / pending handling: agent should not invent numeric secondary when unavailable
         for m in metrics:

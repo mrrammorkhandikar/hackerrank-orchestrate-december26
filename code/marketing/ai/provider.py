@@ -177,8 +177,10 @@ class AIProvider(ABC):
         response: AIResponse | None = None,
         error: str | None = None,
         cache_hit: bool = False,
+        attempt: int | None = None,
     ) -> None:
         usage = response.usage if response else ProviderUsage()
+        # case_id is stamped from thread-local context inside UsageTracker.record.
         self.usage.record(
             UsageEvent(
                 provider=self.name,
@@ -191,6 +193,8 @@ class AIProvider(ABC):
                 usage_source="none" if cache_hit else usage.source,
                 cache_hit=cache_hit,
                 error=error,
+                attempt=attempt,
+                success=False if error else True,
             )
         )
 
@@ -227,21 +231,23 @@ class AIProvider(ABC):
                     if isinstance(response, AIResponse):
                         actual = response.usage.estimated_cost_usd
                     self.spend_guard.settle_live_call(reserved_usd=reserved, actual_cost_usd=actual)
+                # Successful usage is recorded by the concrete provider after retries.
                 return response
             except AIProviderError as exc:
                 last_error = exc
                 if authorized and self.spend_guard is not None:
                     # Failed attempt still consumed a call slot; release cost reserve only.
                     self.spend_guard.settle_live_call(reserved_usd=reserved, actual_cost_usd=0.0)
-                if not exc.retryable or attempt >= attempts - 1:
-                    self._record_usage(operation=operation, error=str(exc))
+                # Persist every failed attempt (including intermediate retries).
+                self._record_usage(operation=operation, error=str(exc), attempt=attempt + 1)
+                if not getattr(exc, "retryable", False) or attempt >= attempts - 1:
                     raise
                 time.sleep(self.config.retry_backoff_seconds * (attempt + 1))
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 if authorized and self.spend_guard is not None:
                     self.spend_guard.settle_live_call(reserved_usd=reserved, actual_cost_usd=0.0)
-                self._record_usage(operation=operation, error=str(exc))
+                self._record_usage(operation=operation, error=str(exc), attempt=attempt + 1)
                 raise AIProviderError(str(exc), retryable=False) from exc
         assert last_error is not None
         raise last_error
