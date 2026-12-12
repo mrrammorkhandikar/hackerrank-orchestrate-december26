@@ -87,6 +87,77 @@ def _money_out(value: Decimal) -> int | float:
     return float(value)
 
 
+def _metric_summary_for_funded(decision: DecisionResult) -> list[str]:
+    """Build short primary/secondary statements for funded placements only."""
+    funded_keys = {(a.ad_id, a.scope_id) for a in decision.allocations}
+    lines: list[str] = []
+    for entry in decision.decision_metrics or []:
+        ad = str(entry.get("ad_variant_id") or "")
+        scope = entry.get("scope") or {}
+        sid = str(scope.get("scope_id") if isinstance(scope, dict) else "")
+        if (ad, sid) not in funded_keys:
+            continue
+        primary = entry.get("primary") or {}
+        secondary = entry.get("secondary") or {}
+        pval = primary.get("value")
+        pstat = primary.get("status")
+        sval = secondary.get("value")
+        sstat = secondary.get("status")
+        meets = secondary.get("meets_limit")
+        lines.append(
+            f"{ad}@{sid}: primary {primary.get('name')}={pval} ({pstat}); "
+            f"secondary {secondary.get('name')}={sval} ({sstat}), "
+            f"limit {secondary.get('operator')} {secondary.get('limit')}, meets_limit={meets}"
+        )
+    return lines
+
+
+def _historical_spend_note(decision: DecisionResult) -> str | None:
+    """Summarize historical spend/outcomes from candidate evidence when available."""
+    bits: list[str] = []
+    for cand in (decision.candidates or [])[:8]:
+        if not hasattr(cand, "ad_id"):
+            continue
+        ad = getattr(cand, "ad_id", "?")
+        scope = getattr(cand, "scope_id", "?")
+        classification = getattr(cand, "classification", "")
+        spend = getattr(cand, "historical_spend_usd", None)
+        outcomes = getattr(cand, "qualifying_outcomes", None)
+        detail_parts = [f"{ad}@{scope} ({classification})"]
+        if spend is not None:
+            detail_parts.append(f"hist_spend=${spend}")
+        if outcomes is not None:
+            detail_parts.append(f"confirmed_outcomes={outcomes}")
+        bits.append(" ".join(detail_parts))
+        if len(bits) >= 4:
+            break
+    if not bits:
+        return None
+    return "Historical evidence snapshot: " + "; ".join(bits) + "."
+
+
+def _binding_constraints_note(decision: DecisionResult) -> str | None:
+    notes: list[str] = []
+    for item in (decision.applied_constraints or [])[:6]:
+        if isinstance(item, dict):
+            desc = item.get("description") or item.get("type") or str(item)
+        else:
+            desc = str(item)
+        notes.append(str(desc))
+    unresolved = [
+        (c.get("description") if isinstance(c, dict) else str(c))
+        for c in (decision.unresolved_constraints or [])[:4]
+    ]
+    parts: list[str] = []
+    if notes:
+        parts.append("Binding/applied constraints: " + "; ".join(notes) + ".")
+    if unresolved:
+        parts.append(
+            "Unresolved constraints held spend conservatively: " + "; ".join(map(str, unresolved)) + "."
+        )
+    return " ".join(parts) if parts else None
+
+
 def _synthesize_rationale(
     *,
     ctx: CaseContext,
@@ -97,15 +168,36 @@ def _synthesize_rationale(
     req = ctx.request
     parts: list[str] = []
     parts.append(
-        f"For {req.case_id}, objective={req.objective} with budget ${req.budget_usd}; "
+        f"For {req.case_id} (campaign {req.campaign_id}, as_of {req.as_of}), "
+        f"objective={req.objective} with budget ${req.budget_usd}; "
+        f"qualifying outcome={req.success_event}; "
         f"protect {req.secondary_metric} {req.secondary_operator} {req.secondary_limit_pct}%."
     )
+
+    hist = _historical_spend_note(decision)
+    if hist:
+        parts.append(hist)
+
     if decision.allocations:
         funded = ", ".join(f"{a.ad_id}@{a.scope_id}=${a.allocation_usd}" for a in decision.allocations)
         parts.append(f"Funded placements: {funded}.")
-        parts.append("Selected placements have confirmed primary metrics and passing secondary limits at as_of.")
+        metric_lines = _metric_summary_for_funded(decision)
+        if metric_lines:
+            parts.append("Funded metric evidence — " + " | ".join(metric_lines) + ".")
+        else:
+            parts.append(
+                "Funded placements cleared eligibility and deterministic gates at as_of; "
+                "see decision_metrics_json for primary/secondary values."
+            )
+        parts.append(
+            "Funded candidates are preferred because they are eligible, have usable primary evidence "
+            "for the objective, and do not violate the secondary limit when the secondary result is confirmed."
+        )
     else:
-        parts.append("No rollout allocations; remaining budget left unallocated.")
+        parts.append(
+            "No rollout allocations; remaining budget left unallocated because no eligible placement "
+            "had confirmed, limit-passing evidence supporting spend under the request rules."
+        )
 
     # Rejected alternatives
     notable = []
@@ -114,16 +206,44 @@ def _synthesize_rationale(
     if notable:
         parts.append("Important alternatives rejected — " + "; ".join(notable) + ".")
 
-    parts.append(f"Secondary constraint satisfied on funded rows; unallocated ${decision.unallocated_budget_usd}.")
+    binding = _binding_constraints_note(decision)
+    if binding:
+        parts.append(binding)
+
+    unalloc = decision.unallocated_budget_usd
+    if decision.allocations:
+        parts.append(
+            f"Secondary limit checked only on funded confirmed rows; "
+            f"unallocated ${unalloc} is budget not booked after caps/eligibility/evidence gates."
+        )
+    else:
+        parts.append(
+            f"No funding occurred, so secondary compliance is not claimed from empty allocations; "
+            f"unallocated ${unalloc} equals the full request budget pending additional evidence."
+        )
 
     analyzed = [c for c in comparisons if c.get("status") == "analyzed"]
     proposed = [c for c in comparisons if c.get("status") == "proposed"]
     if analyzed:
-        parts.append("Completed comparison(s) informed the plan: " + analyzed[0].get("finding", "")[:240])
+        finding = str(analyzed[0].get("finding") or "")
+        # Keep meaning: avoid mid-sentence truncation when short; otherwise cut on space.
+        if len(finding) > 320:
+            cut = finding[:320].rsplit(" ", 1)[0] + "…"
+        else:
+            cut = finding
+        parts.append(
+            f"Completed comparison {analyzed[0].get('comparison_id')} informed the plan: {cut}"
+        )
     if proposed:
+        rule = str(proposed[0].get("decision_rule") or "")
         parts.append(
             "Additional evidence that would change the plan: run the proposed test — "
-            + str(proposed[0].get("decision_rule", ""))[:240]
+            + (rule if len(rule) <= 320 else rule[:320].rsplit(" ", 1)[0] + "…")
+        )
+    else:
+        parts.append(
+            "Additional evidence that would change the decision: confirmed secondary numerators/denominators "
+            "for pending placements, or a completed comparable A/B isolating the disputed creative element."
         )
     if recommendations:
         parts.append(
@@ -152,15 +272,41 @@ def run_case_pipeline(
     dataset = paths or DatasetPaths.from_repo_root()
     owns = evidence is None
     store = evidence or EvidenceStore.open(dataset)
-    usage = UsageTracker()
     cfg = load_provider_config(repo_root=dataset.repo_root)
-    prov = provider or create_provider(cfg, usage=usage)
+    if provider is not None:
+        # Injected providers must share their own usage tracker with the pipeline.
+        usage = provider.usage if getattr(provider, "usage", None) is not None else UsageTracker()
+        provider.usage = usage
+        prov = provider
+    else:
+        usage = UsageTracker()
+        prov = create_provider(cfg, usage=usage)
     trace = CaseTrace(case_id=case_id, provider=prov.name, model=cfg.model, mode=None)
 
     try:
         ctx = build_case_context(case_id, paths=dataset, evidence=store, prefer_sample=prefer_sample)
         brief_text = ctx.brief.markdown if ctx.brief else ""
-        trace.record_tool("build_case_context", {"case_id": case_id}, result_summary={"scopes": len(ctx.scopes)})
+        trace.input_request = {
+            "case_id": ctx.request.case_id,
+            "campaign_id": ctx.request.campaign_id,
+            "as_of": ctx.request.as_of,
+            "budget_usd": str(ctx.request.budget_usd),
+            "objective": ctx.request.objective,
+            "secondary_metric": ctx.request.secondary_metric,
+            "secondary_operator": ctx.request.secondary_operator,
+            "secondary_limit_pct": ctx.request.secondary_limit_pct,
+            "question": (ctx.request.question or "")[:500],
+        }
+        trace.brief_ref = {
+            "campaign_id": ctx.request.campaign_id,
+            "brief_present": bool(ctx.brief),
+            "brief_chars": len(brief_text),
+        }
+        trace.record_tool(
+            "build_case_context",
+            {"case_id": case_id},
+            result_summary={"scopes": len(ctx.scopes), "campaign_ads": len(ctx.campaign_ads)},
+        )
 
         external_payload = None
         interpret_mode = "skipped"
@@ -180,6 +326,21 @@ def run_case_pipeline(
             external_payload = interp.constraints.as_dict()
 
         decision = decide_for_context(ctx, store, external_constraints=external_payload)
+        trace.constraint_interpretation = {
+            "applied": list(decision.applied_constraints or [])[:12],
+            "unresolved": list(decision.unresolved_constraints or [])[:12],
+            "interpret_mode": interpret_mode,
+        }
+        trace.candidate_classifications = {
+            f"{getattr(s, 'ad_id', '?')}@{getattr(s, 'scope_id', '?')}": getattr(s, "classification", "")
+            for s in (decision.candidates or [])[:40]
+        }
+        trace.optimization = {
+            "allocations": len(decision.allocations),
+            "unallocated": str(decision.unallocated_budget_usd),
+            "objective_calculation": decision.objective_calculation,
+            "rejection_count": len(decision.candidate_rejection_reasons or {}),
+        }
         trace.record_tool(
             "decide_for_context",
             {"case_id": case_id},
@@ -218,6 +379,15 @@ def run_case_pipeline(
                 model_name=cfg.model,
             )
             observations[ad_id] = obs
+            trace.creative_inspection.append(
+                {
+                    "ad_id": ad_id,
+                    "method": "multimodal" if use_multimodal else "deterministic_assets",
+                    "assets": len(obs.assets),
+                    "cache_key": obs.cache_key,
+                    "notes": list(getattr(obs, "notes", []) or [])[:8],
+                }
+            )
             trace.record_tool(
                 "inspect_ad_creative",
                 {"ad_id": ad_id, "use_multimodal": use_multimodal},
@@ -238,6 +408,15 @@ def run_case_pipeline(
             evidence=store,
             ads_by_id=ads_by_id,
         )
+        for cmp in analyzed:
+            trace.comparison_calculations.append(
+                {
+                    "comparison_id": cmp.get("comparison_id"),
+                    "status": cmp.get("status"),
+                    "arms": cmp.get("arms"),
+                    "finding_preview": str(cmp.get("finding") or "")[:240],
+                }
+            )
         trace.record_tool(
             "collect_analyzed_comparisons",
             {"delivery_count": len(delivery_ids)},
@@ -418,7 +597,9 @@ def run_case_pipeline(
         # Deterministic fallback / no live calls → report zero model calls.
         if interpret_mode == "deterministic_fallback" and not use_multimodal:
             # Usage tracker may still record fallback events with source=none; model_calls already excludes those.
-            pass
+            trace.fallback_decisions.append("interpret_mode=deterministic_fallback; no live multimodal")
+        if interpret_mode and interpret_mode != "live":
+            trace.fallback_decisions.append(f"provider_mode={interpret_mode}")
         trace.validation = validation.as_dict()
         trace.evidence_ids = [r["source_id"] for r in record.evidence_refs_json[:50]]
         trace.final_result = {

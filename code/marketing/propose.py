@@ -50,10 +50,13 @@ def extract_test_pricing_from_question(question: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     # $25 of media for each arm / $25-per-arm
     m = re.search(
-        r"\$\s*(\d+(?:\.\d+)?)\s*(?:of\s+media\s+)?(?:for\s+each\s+arm|per\s+arm|/arm)",
+        r"\$\s*(\d+(?:\.\d+)?)\s*(?:of\s+media\s+)?"
+        r"(?:for\s+each\s+arm|per\s*-?\s*arm|/arm|-per-arm|per-arm\s+minimum)",
         question,
         re.I,
     )
+    if not m:
+        m = re.search(r"\$\s*(\d+(?:\.\d+)?)\s*-per-arm", question, re.I)
     if m:
         out["price_per_arm_usd"] = m.group(1)
     m = re.search(r"\$\s*(\d+(?:\.\d+)?)\s*(?:setup|one-time)\s+fee", question, re.I)

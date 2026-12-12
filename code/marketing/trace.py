@@ -26,7 +26,14 @@ class CaseTrace:
     provider: str | None = None
     model: str | None = None
     mode: str | None = None
+    input_request: dict[str, Any] = field(default_factory=dict)
+    brief_ref: dict[str, Any] = field(default_factory=dict)
     evidence_ids: list[str] = field(default_factory=list)
+    constraint_interpretation: dict[str, Any] = field(default_factory=dict)
+    candidate_classifications: dict[str, Any] = field(default_factory=dict)
+    optimization: dict[str, Any] = field(default_factory=dict)
+    creative_inspection: list[dict[str, Any]] = field(default_factory=list)
+    comparison_calculations: list[dict[str, Any]] = field(default_factory=list)
     tool_calls: list[ToolCallTrace] = field(default_factory=list)
     model_calls: int = 0
     input_tokens: int = 0
@@ -37,6 +44,7 @@ class CaseTrace:
     validation: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     retries: int = 0
+    fallback_decisions: list[str] = field(default_factory=list)
     final_result: dict[str, Any] | None = None
 
     def record_tool(self, name: str, arguments: dict[str, Any], result_summary: Any = None, error: str | None = None) -> None:
@@ -69,7 +77,14 @@ class CaseTrace:
             "provider": self.provider,
             "model": self.model,
             "mode": self.mode,
+            "input_request": self.input_request,
+            "brief_ref": self.brief_ref,
             "evidence_ids": list(self.evidence_ids),
+            "constraint_interpretation": self.constraint_interpretation,
+            "candidate_classifications": self.candidate_classifications,
+            "optimization": self.optimization,
+            "creative_inspection": list(self.creative_inspection),
+            "comparison_calculations": list(self.comparison_calculations),
             "tool_calls": [
                 {
                     "name": t.name,
@@ -88,6 +103,7 @@ class CaseTrace:
             "validation": self.validation,
             "errors": list(self.errors),
             "retries": self.retries,
+            "fallback_decisions": list(self.fallback_decisions),
             "final_result": self.final_result,
         }
 

@@ -39,6 +39,9 @@ code.zip
 chat_transcript.zip
 agent-trace.zip
 *.zip
+submission-stage/
+code/dev_outputs/
+code/caches/
 
 # Temporary inspection / probe outputs
 code/docs/_phase1_analyze_out.txt
