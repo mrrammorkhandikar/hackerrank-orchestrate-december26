@@ -65,3 +65,9 @@ code/caches/
 agent-transcripts/
 .cursor/
 terminals/
+
+agent-trace/
+
+
+code/caches/checkpoints*/
+

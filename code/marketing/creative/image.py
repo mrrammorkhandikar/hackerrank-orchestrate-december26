@@ -11,6 +11,24 @@ from typing import Any
 from ..ai.provider import AIProvider, AIResponse
 
 
+STRUCTURED_IMAGE_PROMPT = """Inspect the supplied image bytes only. Return JSON with:
+{
+  "visible_headline_or_offer": "... or null",
+  "product_visibility": "visible|partial|not_visible|uncertain",
+  "cta": "... or null",
+  "scene_and_composition": "...",
+  "visible_text": ["..."],
+  "language": "... or uncertain",
+  "relevant_visual_details": ["..."],
+  "product_card_info": "... or null",
+  "uncertain_interpretations": ["..."],
+  "direct_observations": ["..."]
+}
+Distinguish direct observations from uncertain interpretations.
+Do not invent text that is not readable. Do not use the filename.
+"""
+
+
 @dataclass
 class ImageInspection:
     path: str
@@ -20,10 +38,12 @@ class ImageInspection:
     height: int | None = None
     content_hash: str | None = None
     observations: list[str] = field(default_factory=list)
+    structured: dict[str, Any] = field(default_factory=dict)
     multimodal_mode: str | None = None  # live | mock | deterministic_fallback | None
     multimodal_raw: str | None = None
     error: str | None = None
     resized_for_model: bool = False
+    image_bytes_provided_to_model: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -34,10 +54,12 @@ class ImageInspection:
             "height": self.height,
             "content_hash": self.content_hash,
             "observations": list(self.observations),
+            "structured": dict(self.structured),
             "multimodal_mode": self.multimodal_mode,
             "multimodal_raw": self.multimodal_raw,
             "error": self.error,
             "resized_for_model": self.resized_for_model,
+            "image_bytes_provided_to_model": self.image_bytes_provided_to_model,
             # Explicit: filename is never treated as visual evidence.
             "inferred_from_filename": False,
         }
@@ -112,25 +134,39 @@ def inspect_image(
         result.observations.append(f"Dimensions {width}x{height}.")
 
     if use_multimodal and provider is not None:
-        analysis_prompt = prompt or (
-            "List only visible objects, scene, product presence, on-image text, offers, and CTA. "
-            "If unsure, say so. Do not invent details."
-        )
+        analysis_prompt = prompt or STRUCTURED_IMAGE_PROMPT
         try:
-            resp: AIResponse = provider.analyze_image(p, analysis_prompt, prompt_version="image-v1")
+            resp: AIResponse = provider.analyze_image(
+                p, analysis_prompt, prompt_version="image-structured-v1"
+            )
             result.multimodal_mode = resp.mode
             result.multimodal_raw = resp.text
+            # Only claim bytes were provided when a capable live/mock path ran analyze_image.
+            result.image_bytes_provided_to_model = resp.mode in {"live", "mock"}
+            if isinstance(resp.json_data, dict):
+                result.structured = dict(resp.json_data)
+                for key in ("direct_observations", "visible_text", "relevant_visual_details"):
+                    vals = resp.json_data.get(key) or []
+                    if isinstance(vals, list):
+                        result.observations.extend(str(v) for v in vals[:8])
+                if resp.json_data.get("uncertain_interpretations"):
+                    result.observations.append(
+                        "Uncertain: "
+                        + "; ".join(str(x) for x in resp.json_data["uncertain_interpretations"][:4])
+                    )
             if resp.mode == "deterministic_fallback":
+                result.image_bytes_provided_to_model = False
                 result.observations.append(
                     "Multimodal analysis unavailable (deterministic fallback; not an LLM observation)."
                 )
             elif resp.mode == "mock":
                 result.observations.append("Mock multimodal observation (not live visual analysis).")
-                if resp.text:
+                if resp.text and not result.structured:
                     result.observations.append(resp.text[:500])
             else:
-                # Live provider observation.
-                result.observations.append(resp.text[:1000])
+                if resp.text and not result.structured:
+                    result.observations.append(resp.text[:1000])
         except Exception as exc:  # noqa: BLE001
             result.error = f"Multimodal analysis failed: {exc}"
+            result.image_bytes_provided_to_model = False
     return result

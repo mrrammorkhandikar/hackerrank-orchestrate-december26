@@ -19,6 +19,7 @@ from .ai.config import load_provider_config
 from .ai.provider import AIProvider, create_provider
 from .ai.usage import UsageTracker
 from .ai_interpret import interpret_request_with_ai
+from .ai_synthesize import merge_creative_notes, synthesize_plan_with_ai
 from .comparisons import collect_analyzed_comparisons_for_case
 from .context import CaseContext, build_case_context
 from .creative.inspect import CreativeObservation, inspect_ad_creative
@@ -266,6 +267,7 @@ def run_case_pipeline(
     prefer_sample: bool = True,
     use_ai_interpretation: bool = True,
     use_multimodal: bool = False,
+    use_ai_synthesis: bool = True,
     inspect_peer_media: bool = False,
     trace_dir: Path | None = None,
 ) -> PlanRecord:
@@ -540,12 +542,44 @@ def run_case_pipeline(
             seen.add(sid)
             uniq_refs.append({"source_id": sid, "detail": str(ref.get("detail") or "")})
 
-        rationale = _synthesize_rationale(
+        deterministic_rationale = _synthesize_rationale(
             ctx=ctx,
             decision=decision,
             comparisons=comparisons_out,
             recommendations=creative_recs,
         )
+        creative_obs_payload = [o.as_dict() for o in observations.values()]
+        synthesis_mode = "skipped"
+        rationale = deterministic_rationale
+        if use_ai_synthesis:
+            synth = synthesize_plan_with_ai(
+                ctx=ctx,
+                decision=decision,
+                comparisons=comparisons_out,
+                recommendations=creative_recs,
+                creative_observations=creative_obs_payload,
+                deterministic_rationale=deterministic_rationale,
+                provider=prov,
+            )
+            synthesis_mode = synth.provider_mode
+            rationale = synth.rationale
+            creative_recs = merge_creative_notes(creative_recs, synth.creative_notes)
+            trace.record_tool(
+                "synthesize_plan_with_ai",
+                {"case_id": case_id},
+                result_summary={
+                    "mode": synth.provider_mode,
+                    "fallback_used": synth.fallback_used,
+                    "validation_errors": synth.validation_errors[:5],
+                },
+            )
+            if synth.fallback_used:
+                trace.fallback_decisions.append(
+                    f"ai_synthesis_fallback mode={synth.provider_mode}"
+                )
+            record_meta_synthesis = synth.as_dict()
+        else:
+            record_meta_synthesis = None
 
         record = PlanRecord(
             case_id=case_id,
@@ -561,6 +595,7 @@ def run_case_pipeline(
             meta={
                 "provider": prov.name,
                 "interpret_mode": interpret_mode,
+                "synthesis_mode": synthesis_mode,
                 "use_multimodal": use_multimodal,
                 "peer_count": len(peer_assessments),
             },
@@ -608,6 +643,9 @@ def run_case_pipeline(
             "creative_count": len(record.creative_recommendations_json),
             "comparison_count": len(record.comparisons_json),
         }
+        if record_meta_synthesis is not None:
+            trace.final_result["synthesis"] = record_meta_synthesis
+            record.meta["synthesis"] = record_meta_synthesis
         if validation.errors:
             trace.errors.extend(validation.errors)
         if trace_dir is not None:

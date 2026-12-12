@@ -12,6 +12,12 @@ from ..ai.provider import AIProvider
 from ..media import media_paths_for_ad, resolve_media_files
 from ..paths import DatasetPaths
 from .image import ImageInspection, inspect_image
+from .observation_cache import (
+    CreativeObservationCache,
+    PROMPT_VERSION_IMAGE,
+    file_content_hash,
+    make_asset_cache_key,
+)
 from .text import TextCreativeInspection, inspect_text_creative
 from .video import VideoInspection, inspect_video
 
@@ -24,6 +30,8 @@ class CreativeObservation:
     timeless: dict[str, Any] = field(default_factory=dict)
     case_specific: dict[str, Any] = field(default_factory=dict)
     cache_key: str | None = None
+    notes: list[str] = field(default_factory=list)
+    asset_cache_hits: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -33,6 +41,8 @@ class CreativeObservation:
             "timeless": dict(self.timeless),
             "case_specific": dict(self.case_specific),
             "cache_key": self.cache_key,
+            "notes": list(self.notes),
+            "asset_cache_hits": self.asset_cache_hits,
         }
 
 
@@ -141,22 +151,81 @@ def inspect_ad_creative(
             timeless=dict(cached.get("timeless") or {}),
             case_specific={"case_id": case_id, "as_of": as_of},
             cache_key=cache_key,
+            notes=["ad_level_cache_hit"],
+            asset_cache_hits=int(cached.get("asset_cache_hits") or 0),
         )
         return obs
 
+    asset_cache = CreativeObservationCache(cache_dir, enabled=cache_dir is not None)
     assets: list[dict[str, Any]] = []
+    notes: list[str] = []
+    asset_hits = 0
     for idx, (rel, abs_path) in enumerate(zip(rel_paths, resolved)):
-        # Preserve carousel order.
-        info = inspect_media_path(
-            abs_path,
-            provider=provider,
-            use_multimodal=use_multimodal,
-            timestamps_ms=timestamps_ms,
-            window_ms=window_ms,
-        )
+        # Asset-level timeless cache: reuse verified observations across requests.
+        info: dict[str, Any] | None = None
+        if abs_path.is_file() and use_multimodal:
+            try:
+                ch = file_content_hash(abs_path)
+            except OSError:
+                ch = None
+            if ch:
+                akey = make_asset_cache_key(
+                    content_hash=ch,
+                    provider=provider.name if provider else None,
+                    model=model_name or (provider.config.model if provider else None),
+                    prompt_version=prompt_version or PROMPT_VERSION_IMAGE,
+                    params={
+                        "timestamps_ms": timestamps_ms,
+                        "window_ms": window_ms,
+                        "suffix": abs_path.suffix.lower(),
+                    },
+                )
+                cached_asset = asset_cache.get(akey)
+                if cached_asset is not None:
+                    info = dict(cached_asset.get("observation") or cached_asset)
+                    asset_hits += 1
+                    notes.append(f"asset_cache_hit:{rel}")
+        if info is None:
+            # Preserve carousel order; inspect actual media bytes / frames.
+            info = inspect_media_path(
+                abs_path,
+                provider=provider,
+                use_multimodal=use_multimodal,
+                timestamps_ms=timestamps_ms,
+                window_ms=window_ms,
+            )
+            if abs_path.is_file() and use_multimodal and info.get("content_hash"):
+                akey = make_asset_cache_key(
+                    content_hash=str(info["content_hash"]),
+                    provider=provider.name if provider else None,
+                    model=model_name or (provider.config.model if provider else None),
+                    prompt_version=prompt_version or PROMPT_VERSION_IMAGE,
+                    params={
+                        "timestamps_ms": timestamps_ms,
+                        "window_ms": window_ms,
+                        "suffix": abs_path.suffix.lower(),
+                    },
+                )
+                # Store only timeless observation payload (no case_id conclusions).
+                asset_cache.set(akey, {"observation": info})
         info["order"] = idx
         info["media_relpath"] = rel
+        # Validate referenced media belongs to this ad path list.
+        info["belongs_to_ad"] = rel in rel_paths
         assets.append(info)
+
+    kinds = [a.get("kind") for a in assets]
+    notes.append(
+        "creative_kinds="
+        + ",".join(
+            [
+                "text" if text and text.ad_copy else "no_text",
+                "image" if "image" in kinds else "",
+                "video" if "video" in kinds else "",
+                f"carousel:{len(assets)}" if len(assets) > 1 else "",
+            ]
+        )
+    )
 
     timeless = {
         "ad_id": ad.get("ad_id"),
@@ -164,7 +233,11 @@ def inspect_ad_creative(
         "headline_or_offer": text.headline_or_offer,
         "language_guess": text.language_guess,
         "asset_count": len(assets),
-        "asset_kinds": [a.get("kind") for a in assets],
+        "asset_kinds": kinds,
+        "text_only": bool(text and text.ad_copy) and not assets,
+        "single_image": len(assets) == 1 and assets[0].get("kind") == "image",
+        "carousel": len(assets) > 1,
+        "has_video": any(k == "video" for k in kinds),
     }
     payload = {"assets": assets, "timeless": timeless}
     _save_cache(cache_dir, cache_key, payload)
@@ -175,4 +248,6 @@ def inspect_ad_creative(
         timeless=timeless,
         case_specific={"case_id": case_id, "as_of": as_of},
         cache_key=cache_key,
+        notes=notes,
+        asset_cache_hits=asset_hits,
     )

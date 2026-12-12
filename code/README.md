@@ -11,7 +11,8 @@ marketing_requests.csv
     → CaseContext + EvidenceStore (as_of cutoff)
     → Optional AI constraint interpretation (validated; default deterministic fallback)
     → Deterministic decide_for_context (authoritative allocations + metrics)
-    → Creative inspection (text / image metadata / video when FFmpeg present)
+    → Creative inspection (text / image / video via FFmpeg or OpenCV fallback)
+    → Optional AI plan synthesis (rationale/notes only; financial fields locked)
     → Completed A/B analysis + proposed tests
     → PlanRecord → atomic UTF-8/LF output.csv
     → Independent evaluator (evidence / reasoning / decision)
@@ -35,18 +36,19 @@ Python **3.13+** recommended (developed on 3.13.5).
 python -m pip install -r code/requirements.txt
 ```
 
-Optional packages in `requirements.txt`: `openai`, `google-genai`, `Pillow`.
+Optional packages in `requirements.txt`: `openai`, `google-genai`, `Pillow`, `opencv-python-headless`.
 
-Stdlib-only execution works with deterministic fallback (no live providers).
+Stdlib-only execution works with deterministic fallback (no live providers). Install declared extras before enabling multimodal or OpenCV video fallback.
 
-### FFmpeg (optional, for video frames)
+### FFmpeg / OpenCV (video frames)
 
 ```text
 where ffmpeg
 where ffprobe
+py -c "import cv2; print(cv2.__version__)"
 ```
 
-Install (manual; do not auto-install without approval):
+Install FFmpeg (manual; do not auto-install without approval):
 
 ```text
 Windows: winget install Gyan.FFmpeg
@@ -54,7 +56,7 @@ macOS:   brew install ffmpeg
 Linux:   sudo apt-get install ffmpeg
 ```
 
-Without FFmpeg, video frame extraction is blocked and reported honestly; the rest of the pipeline continues. Image dimensions / extracted frames alone are **not** semantic visual understanding.
+When FFmpeg is unavailable, OpenCV provides metadata and still-frame extraction only. Frame stills are **not** semantic video understanding; audio is not inspected unless a documented audio path is used.
 
 ### AI provider configuration
 
@@ -109,10 +111,27 @@ python -m unittest discover -s code/tests -q
 
 ```bash
 python code/tools/prepare_submission.py checklist
-python code/tools/prepare_submission.py stage --stage-dir submission-stage
+python code/tools/prepare_submission.py stage --stage-dir submission-stage --fresh
 python code/tools/prepare_submission.py validate-stage --stage-dir submission-stage
 # Final ZIP requires --force and complete scored artifacts; do not finalize until ready.
 ```
+
+### Extracted `code.zip` layout
+
+The archive places solution files at the ZIP root (no enclosing `code/` directory):
+
+```text
+main.py
+README.md
+requirements.txt
+marketing/
+evaluation/
+tools/
+traces/scored/
+.env.example
+```
+
+Dataset path discovery walks upward looking for `AGENTS.md` + `dataset/`. If you extract the archive outside the challenge checkout, pass `--repo-root` pointing at the original repository that still contains `dataset/`.
 
 ## Traces
 
