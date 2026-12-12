@@ -7,32 +7,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from marketing.ai.pricing import PRICING_CATALOG, PRICING_SOURCE_NOTE, estimate_cost_usd
 from marketing.ai.usage import UsageEvent, UsageTracker
 
-
-# Documented list prices (USD per 1M tokens). Update date and source when changing.
-# Used only when provider does not report cost and estimation is requested.
-PRICING_CATALOG: dict[str, dict[str, Any]] = {
-    # Placeholders intentionally empty of invented live prices for unknown models.
-    # Add entries only with dated public pricing sources.
-}
-
-
-PRICING_SOURCE_NOTE = (
-    "Cost estimation uses PRICING_CATALOG entries with an explicit source and date. "
-    "If a model has no catalog entry and the provider did not report cost, cost is marked unknown."
-)
-
-
-def estimate_cost_usd(model: str | None, input_tokens: int, output_tokens: int) -> float | None:
-    if not model or model not in PRICING_CATALOG:
-        return None
-    entry = PRICING_CATALOG[model]
-    in_rate = entry.get("input_per_mtok")
-    out_rate = entry.get("output_per_mtok")
-    if in_rate is None or out_rate is None:
-        return None
-    return (input_tokens / 1_000_000.0) * float(in_rate) + (output_tokens / 1_000_000.0) * float(out_rate)
+# Re-export for callers/tests that import from this module.
+__all__ = [
+    "PRICING_CATALOG",
+    "PRICING_SOURCE_NOTE",
+    "estimate_cost_usd",
+    "summarize_usage",
+    "write_usage_report_markdown",
+]
 
 
 def summarize_usage(

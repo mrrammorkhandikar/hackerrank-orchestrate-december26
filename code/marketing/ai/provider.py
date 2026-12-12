@@ -10,16 +10,19 @@ from typing import Any, Sequence
 
 from .cache import ResponseCache
 from .config import ProviderConfig, load_provider_config
+from .errors import AIProviderError
+from .pricing import estimate_cost_usd
+from .spend_guard import SpendGuard
 from .usage import UsageEvent, UsageTracker
 
-
-class AIProviderError(Exception):
-    """Raised for provider failures after retries are exhausted or hard errors."""
-
-    def __init__(self, message: str, *, retryable: bool = False, status_code: int | None = None):
-        super().__init__(message)
-        self.retryable = retryable
-        self.status_code = status_code
+__all__ = [
+    "AIProvider",
+    "AIProviderError",
+    "AIResponse",
+    "MessageContent",
+    "ProviderUsage",
+    "create_provider",
+]
 
 
 @dataclass
@@ -70,10 +73,12 @@ class AIProvider(ABC):
         *,
         cache: ResponseCache | None = None,
         usage: UsageTracker | None = None,
+        spend_guard: SpendGuard | None = None,
     ) -> None:
         self.config = config
         self.cache = cache or ResponseCache(config.cache_dir, enabled=config.enable_cache)
         self.usage = usage or UsageTracker()
+        self.spend_guard = spend_guard
 
     @abstractmethod
     def generate_text(
@@ -189,20 +194,53 @@ class AIProvider(ABC):
             )
         )
 
+    def _attach_estimated_cost(self, response: AIResponse) -> AIResponse:
+        if response.usage.estimated_cost_usd is None:
+            est = estimate_cost_usd(
+                response.model or self.config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            if est is not None:
+                response.usage.estimated_cost_usd = est
+                if response.usage.source in {"none", "provider_reported"}:
+                    # Keep provider token source; mark cost as estimated from catalog.
+                    if response.usage.source == "none":
+                        response.usage.source = "estimated"
+        return response
+
     def _with_retries(self, operation: str, fn):
         attempts = max(0, self.config.max_retries) + 1
         last_error: Exception | None = None
         for attempt in range(attempts):
+            reserved = 0.0
+            authorized = False
             try:
-                return fn()
+                if self.spend_guard is not None:
+                    reserved = self.spend_guard.authorize_live_call()
+                    authorized = True
+                response = fn()
+                if isinstance(response, AIResponse):
+                    response = self._attach_estimated_cost(response)
+                if authorized and self.spend_guard is not None:
+                    actual = None
+                    if isinstance(response, AIResponse):
+                        actual = response.usage.estimated_cost_usd
+                    self.spend_guard.settle_live_call(reserved_usd=reserved, actual_cost_usd=actual)
+                return response
             except AIProviderError as exc:
                 last_error = exc
+                if authorized and self.spend_guard is not None:
+                    # Failed attempt still consumed a call slot; release cost reserve only.
+                    self.spend_guard.settle_live_call(reserved_usd=reserved, actual_cost_usd=0.0)
                 if not exc.retryable or attempt >= attempts - 1:
                     self._record_usage(operation=operation, error=str(exc))
                     raise
                 time.sleep(self.config.retry_backoff_seconds * (attempt + 1))
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
+                if authorized and self.spend_guard is not None:
+                    self.spend_guard.settle_live_call(reserved_usd=reserved, actual_cost_usd=0.0)
                 self._record_usage(operation=operation, error=str(exc))
                 raise AIProviderError(str(exc), retryable=False) from exc
         assert last_error is not None
@@ -233,6 +271,7 @@ def create_provider(
     *,
     usage: UsageTracker | None = None,
     force: str | None = None,
+    spend_guard: SpendGuard | None = None,
 ) -> AIProvider:
     """Create a provider. Never performs paid calls unless allow_paid_calls is set."""
     cfg = config or load_provider_config()
@@ -242,23 +281,23 @@ def create_provider(
     from .mock_provider import MockProvider
 
     if name in {"mock", "test"}:
-        return MockProvider(cfg, usage=usage)
+        return MockProvider(cfg, usage=usage, spend_guard=spend_guard)
     if name in {"fallback", "deterministic", "none"}:
-        return DeterministicFallbackProvider(cfg, usage=usage)
+        return DeterministicFallbackProvider(cfg, usage=usage, spend_guard=spend_guard)
 
     if name == "openai":
         if not cfg.credentials_present or not cfg.allow_paid_calls:
-            return DeterministicFallbackProvider(cfg, usage=usage)
+            return DeterministicFallbackProvider(cfg, usage=usage, spend_guard=spend_guard)
         from .openai_provider import OpenAIProvider
 
-        return OpenAIProvider(cfg, usage=usage)
+        return OpenAIProvider(cfg, usage=usage, spend_guard=spend_guard)
 
     if name == "gemini":
         if not cfg.credentials_present or not cfg.allow_paid_calls:
-            return DeterministicFallbackProvider(cfg, usage=usage)
+            return DeterministicFallbackProvider(cfg, usage=usage, spend_guard=spend_guard)
         from .gemini_provider import GeminiProvider
 
-        return GeminiProvider(cfg, usage=usage)
+        return GeminiProvider(cfg, usage=usage, spend_guard=spend_guard)
 
     # auto with no paid auth → deterministic fallback
-    return DeterministicFallbackProvider(cfg, usage=usage)
+    return DeterministicFallbackProvider(cfg, usage=usage, spend_guard=spend_guard)

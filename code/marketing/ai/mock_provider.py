@@ -25,13 +25,14 @@ class MockProvider(AIProvider):
         *,
         cache: ResponseCache | None = None,
         usage: UsageTracker | None = None,
+        spend_guard: Any = None,
         responses: dict[str, Any] | None = None,
         handler: Callable[..., AIResponse] | None = None,
         fail_times: int = 0,
         fail_with: Exception | None = None,
     ) -> None:
         cfg = config or ProviderConfig(provider="mock", model="mock-model", enable_cache=False)
-        super().__init__(cfg, cache=cache, usage=usage)
+        super().__init__(cfg, cache=cache, usage=usage, spend_guard=spend_guard)
         self.responses = responses or {}
         self.handler = handler
         self.fail_times = fail_times

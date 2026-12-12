@@ -324,6 +324,16 @@ def _validate_run_coherence(stage_dir: Path) -> list[str]:
             errors.append(f"dataset file not allowed: {rel}")
         if path.name == ".env":
             errors.append(f"credentials file not allowed: {rel}")
+        if path.name == ".env.example":
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                raw = line.strip()
+                if not raw or raw.startswith("#") or "=" not in raw:
+                    continue
+                key, value = raw.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if key in {"GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"} and value:
+                    errors.append(f"non-empty credential placeholder in .env.example: {key}")
         if "caches/" in rel and not rel.startswith("traces/"):
             errors.append(f"cache artifact not allowed: {rel}")
         if "checkpoints" in rel.split("/"):

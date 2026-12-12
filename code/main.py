@@ -23,8 +23,42 @@ if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 
 from marketing.paths import DatasetPaths, resolve_repo_root
+from marketing.requests_loader import load_sample_requests, load_scored_requests
 from marketing.solution import Solution, default_case_ids
 from marketing.version import SOLUTION_VERSION
+
+
+def _parse_cases_arg(raw: str, *, paths: DatasetPaths, sample: bool) -> list[str]:
+    """Parse --cases as comma-separated IDs or a JSON/text file path."""
+    text = raw.strip()
+    path = Path(text)
+    ids: list[str]
+    if path.is_file():
+        body = path.read_text(encoding="utf-8").strip()
+        if body.startswith("["):
+            import json as _json
+
+            payload = _json.loads(body)
+            if isinstance(payload, dict) and "case_ids" in payload:
+                ids = [str(x) for x in payload["case_ids"]]
+            elif isinstance(payload, list):
+                ids = [str(x) for x in payload]
+            else:
+                raise SystemExit(f"Unsupported JSON cases file shape: {path}")
+        else:
+            ids = [ln.strip() for ln in body.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    else:
+        ids = [part.strip() for part in text.split(",") if part.strip()]
+    if not ids:
+        raise SystemExit("No case_ids parsed from --cases")
+    known = {
+        r.case_id
+        for r in (load_sample_requests(paths) if sample else load_scored_requests(paths))
+    }
+    missing = [c for c in ids if c not in known]
+    if missing:
+        raise SystemExit(f"Unknown case_ids for selected set: {missing[:5]}")
+    return ids
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,6 +73,12 @@ def build_parser() -> argparse.ArgumentParser:
     sel = p.add_mutually_exclusive_group()
     sel.add_argument("--all", action="store_true", help="Process all requests in the selected set")
     sel.add_argument("--case", type=str, default=None, help="Process a single case_id")
+    sel.add_argument(
+        "--cases",
+        type=str,
+        default=None,
+        help="Comma-separated case_ids or path to a text/JSON list (shared batch budgets)",
+    )
     sel.add_argument("--limit", type=int, default=None, help="Process the first N requests in order")
 
     p.add_argument("--output", type=Path, default=None, help="Write output CSV (atomic)")
@@ -93,8 +133,8 @@ def main(argv: list[str] | None = None) -> int:
         print(SOLUTION_VERSION)
         return 0
 
-    if not args.all and args.case is None and args.limit is None:
-        parser.error("Specify --all, --case CASE_ID, or --limit N")
+    if not args.all and args.case is None and args.cases is None and args.limit is None:
+        parser.error("Specify --all, --case CASE_ID, --cases LIST, or --limit N")
 
     repo_root = resolve_repo_root(args.repo_root) if args.repo_root else resolve_repo_root(CODE_DIR)
     paths = DatasetPaths.from_repo_root(repo_root)
@@ -109,13 +149,16 @@ def main(argv: list[str] | None = None) -> int:
     if solution.provider_mode_note:
         print(f"WARNING: {solution.provider_mode_note}", file=sys.stderr)
 
-    case_ids = default_case_ids(
-        sample=bool(args.sample),
-        case_id=args.case,
-        all_cases=bool(args.all),
-        limit=args.limit,
-        paths=paths,
-    )
+    if args.cases:
+        case_ids = _parse_cases_arg(args.cases, paths=paths, sample=bool(args.sample))
+    else:
+        case_ids = default_case_ids(
+            sample=bool(args.sample),
+            case_id=args.case,
+            all_cases=bool(args.all),
+            limit=args.limit,
+            paths=paths,
+        )
 
     # Default trace/checkpoint locations under code/caches (gitignored).
     trace_dir = args.trace_dir

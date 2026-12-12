@@ -77,9 +77,14 @@ class GeminiProvider(AIProvider):
             elif prompt and not any(isinstance(p, str) and p == prompt for p in parts):
                 parts.insert(0, prompt)
 
-            config = None
+            from .pricing import MAX_OUTPUT_TOKENS, estimate_cost_usd
+
+            gen_kwargs: dict[str, Any] = {"max_output_tokens": MAX_OUTPUT_TOKENS}
+            if self.config.temperature is not None:
+                gen_kwargs["temperature"] = float(self.config.temperature)
             if system:
-                config = types.GenerateContentConfig(system_instruction=system)
+                gen_kwargs["system_instruction"] = system
+            config = types.GenerateContentConfig(**gen_kwargs)
 
             try:
                 result = client.models.generate_content(
@@ -101,6 +106,9 @@ class GeminiProvider(AIProvider):
                 usage.total_tokens = int(getattr(meta, "total_token_count", 0) or 0) or (
                     usage.input_tokens + usage.output_tokens
                 )
+            est = estimate_cost_usd(self.config.model, usage.input_tokens, usage.output_tokens)
+            if est is not None:
+                usage.estimated_cost_usd = est
             return AIResponse(
                 text=text,
                 json_data=_safe_parse_json(text),

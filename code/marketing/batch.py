@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .ai.config import ProviderConfig, load_provider_config
+from .ai.pricing import pricing_known
 from .ai.provider import AIProvider, AIProviderError, create_provider
+from .ai.spend_guard import SpendGuard
 from .ai.usage import UsageTracker
 from .csv_serialize import CsvSerializationError, validate_output_csv, write_output_csv_atomic
 from .evidence import EvidenceStore
@@ -270,11 +272,28 @@ def run_batch(
         provider_cfg.allow_paid_calls = True
 
     shared_usage = usage_tracker or UsageTracker()
+    spend_guard: SpendGuard | None = None
+    if cfg.max_model_calls is not None or cfg.max_estimated_cost_usd is not None:
+        model_for_guard = cfg.model or provider_cfg.model
+        if cfg.max_estimated_cost_usd is not None and not pricing_known(model_for_guard):
+            raise RuntimeError(
+                "max_estimated_cost_usd was set but pricing is unknown for "
+                f"model={model_for_guard!r}. Refusing to start paid/live batch "
+                "rather than claiming an unenforceable dollar cap."
+            )
+        spend_guard = SpendGuard(
+            max_model_calls=cfg.max_model_calls,
+            max_estimated_cost_usd=cfg.max_estimated_cost_usd,
+            model=model_for_guard,
+        )
+
     if provider is None:
-        provider = create_provider(provider_cfg, usage=shared_usage)
+        provider = create_provider(provider_cfg, usage=shared_usage, spend_guard=spend_guard)
     else:
-        # Ensure injected providers share the batch usage tracker.
+        # Ensure injected providers share the batch usage tracker and spend guard.
         provider.usage = shared_usage
+        if spend_guard is not None:
+            provider.spend_guard = spend_guard
 
     # Honest reporting when live was requested but fallback is used.
     mode_change: str | None = None
@@ -287,6 +306,12 @@ def run_batch(
     fingerprint = config_fingerprint(cfg, provider_cfg)
     if mode_change:
         fingerprint["mode_change"] = mode_change
+    if spend_guard is not None:
+        fingerprint["spend_guard"] = {
+            "max_model_calls": cfg.max_model_calls,
+            "max_estimated_cost_usd": cfg.max_estimated_cost_usd,
+            "model": spend_guard.model,
+        }
 
     checkpoints: CheckpointStore | None = None
     if checkpoint_dir is not None:
@@ -295,15 +320,17 @@ def run_batch(
     get_store = _thread_local_store_factory(dataset)
     results: dict[str, CaseRunResult] = {}
     lock = threading.Lock()
-    model_calls_lock = threading.Lock()
-    model_calls_used = [0]
-    cost_used = [0.0]
 
     def _budget_ok() -> bool:
-        if cfg.max_model_calls is not None and model_calls_used[0] >= cfg.max_model_calls:
+        if spend_guard is None:
+            return True
+        snap = spend_guard.snapshot()
+        if cfg.max_model_calls is not None and int(snap["model_calls_used"] or 0) >= cfg.max_model_calls:
             return False
-        if cfg.max_estimated_cost_usd is not None and cost_used[0] >= cfg.max_estimated_cost_usd:
-            return False
+        if cfg.max_estimated_cost_usd is not None:
+            # Compare against actual settled spend; pre-request reserve happens in SpendGuard.
+            if float(snap["cost_used_usd"] or 0.0) >= float(cfg.max_estimated_cost_usd):
+                return False
         return True
 
     def run_one(case_id: str) -> CaseRunResult:
@@ -349,7 +376,6 @@ def run_batch(
                 break
             try:
                 store = get_store()
-                case_usage_before = len(shared_usage.events)
                 plan = run_case_pipeline(
                     case_id,
                     paths=dataset,
@@ -361,16 +387,7 @@ def run_batch(
                     trace_dir=trace_dir,
                 )
                 usage = dict(plan.meta.get("usage") or {})
-                with model_calls_lock:
-                    delta_events = shared_usage.events[case_usage_before:]
-                    model_calls_used[0] += sum(
-                        1
-                        for e in delta_events
-                        if not e.cache_hit and e.usage_source not in {"none", None} and e.error is None
-                    )
-                    for e in delta_events:
-                        if e.estimated_cost_usd is not None:
-                            cost_used[0] += float(e.estimated_cost_usd)
+                # Call/cost budgets are enforced pre-request via provider.spend_guard.
                 if mode_change:
                     plan.meta["provider_mode_change"] = mode_change
                 if checkpoints is not None:

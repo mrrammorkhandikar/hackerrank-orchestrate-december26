@@ -18,6 +18,13 @@ from marketing.media import media_paths_for_ad, resolve_media_files
 from marketing.paths import DatasetPaths
 from marketing.requests_loader import load_scored_requests
 
+from marketing.ai.pricing import (
+    SELECTED_PILOT_FALLBACK_MODEL,
+    SELECTED_PILOT_MODEL,
+    conservative_call_cost_usd,
+    pricing_known,
+)
+
 from select_pilot_cases import select_pilot_case_ids
 
 
@@ -82,60 +89,74 @@ def main() -> int:
 
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
+    model = SELECTED_PILOT_MODEL
+    per_call = conservative_call_cost_usd(model)
+    upper_calls = max_calls["total_upper_bound"]
+    conserv_total = (per_call * upper_calls) if per_call is not None else None
     plan = {
         "status": "prepared_not_executed",
         "authorization_required": True,
         "provider": "gemini",
-        "model": "gemini-2.0-flash",
+        "model": model,
+        "fallback_model_if_unavailable": SELECTED_PILOT_FALLBACK_MODEL,
+        "pricing_known": pricing_known(model),
+        "pricing_source": "https://ai.google.dev/gemini-api/docs/pricing",
+        "pricing_as_of": "2026-12-12",
+        "note_deprecated_model": "gemini-2.0-flash shut down 2026-06-01; not used",
         "case_ids": case_ids,
         "asset_estimate": assets,
         "max_model_calls": max_calls,
-        "estimated_cost_usd": None,
-        "cost_status": "unknown — model pricing not verified in this environment",
+        "conservative_cost_per_call_usd": per_call,
+        "estimated_cost_usd_upper_bound": conserv_total,
+        "cost_status": (
+            "enforceable via SpendGuard + PRICING_CATALOG"
+            if pricing_known(model)
+            else "BLOCKER — pricing unknown"
+        ),
         "rate_limit_notes": [
-            "Use max concurrency 1–2",
+            "Use max concurrency 1",
             "MARKETING_AI_MAX_RETRIES=2 with backoff",
             "Prefer creative observation cache reuse across cases",
+            "Hard stop on auth failures / unavailable model / repeated quota / budget exhaustion",
         ],
         "proposed_execution_time_minutes": "15–40 depending on multimodal volume and rate limits",
         "max_authorized_cost_controls": {
             "MARKETING_AI_ALLOW_PAID": "1 (only after explicit authorization)",
-            "CLI": "--max-model-calls 80 --max-estimated-cost 5.0",
+            "CLI": "--max-concurrency 1 --max-retries 2 --max-model-calls 80 --max-estimated-cost 5.0",
         },
         "output_dir": str(out_dir / "live_run"),
         "do_not_overwrite": ["output.csv", "code/evaluation/evaluation.md", "code/caches/traces/scored"],
         "execution_command_powershell": (
-            "$env:MARKETING_AI_PROVIDER='gemini'; "
-            "$env:MARKETING_AI_MODEL='gemini-2.0-flash'; "
+            f"$env:MARKETING_AI_PROVIDER='gemini'; "
+            f"$env:MARKETING_AI_MODEL='{model}'; "
             "$env:MARKETING_AI_ALLOW_PAID='1'; "
             "py code/main.py --scored "
             + " ".join(f"--case {cid}" for cid in case_ids[:1])
-            + "  # replace with --limit or a wrapper for all 12; "
-            "prefer the documented multi-case command in PHASE_6C_AI_ENHANCEMENT.md"
+            + "  # prefer RUN_PILOT.ps1 after authorization"
         ),
     }
 
     # Write a runnable command file that still requires explicit env authorization.
+    # Single batch process so --max-model-calls / --max-estimated-cost are shared.
     cases_arg = ",".join(case_ids)
+    (out_dir / "pilot_case_ids.txt").write_text("\n".join(case_ids) + "\n", encoding="utf-8")
     cmd = "\n".join(
         [
             "# Phase 6C pilot — REQUIRES explicit user authorization before running",
             "# Does NOT overwrite root output.csv",
+            "# Shared SpendGuard budgets across all 12 cases (single process).",
             "$ErrorActionPreference = 'Stop'",
             "$env:MARKETING_AI_PROVIDER = 'gemini'",
-            "$env:MARKETING_AI_MODEL = 'gemini-2.0-flash'",
+            f"$env:MARKETING_AI_MODEL = '{model}'",
             "$env:MARKETING_AI_ALLOW_PAID = '1'",
             "$out = 'code/dev_outputs/phase6c_pilot/live_run'",
             "New-Item -ItemType Directory -Force -Path $out, \"$out/traces\" | Out-Null",
-            "$cases = @(",
-            *[f"  '{cid}'" for cid in case_ids],
-            ")",
-            "foreach ($c in $cases) {",
-            "  py code/main.py --scored --case $c --no-deterministic --allow-paid --multimodal `",
-            "    --provider gemini --model gemini-2.0-flash `",
-            "    --trace-dir \"$out/traces\" --max-model-calls 80 --max-estimated-cost 5.0 `",
-            "    --json-summary \"$out/summary_$c.json\"",
-            "}",
+            "py code/main.py --scored --cases code/dev_outputs/phase6c_pilot/pilot_case_ids.txt `",
+            "  --no-deterministic --allow-paid --multimodal `",
+            f"  --provider gemini --model {model} --max-concurrency 1 --max-retries 2 `",
+            "  --trace-dir \"$out/traces\" --max-model-calls 80 --max-estimated-cost 5.0 `",
+            "  --output \"$out/output_pilot.csv\" --json-summary \"$out/summary_pilot.json\"",
+            "if ($LASTEXITCODE -ne 0) { throw \"Pilot stopped (exit $LASTEXITCODE)\" }",
             "# After pilot: compare against code/dev_outputs/phase6c_baseline_deterministic/",
             f"# Case list: {cases_arg}",
             "",

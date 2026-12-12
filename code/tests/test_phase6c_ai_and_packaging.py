@@ -205,6 +205,93 @@ class PackagingTests(unittest.TestCase):
             self.assertFalse(out.exists())
 
 
+class SpendGuardTests(unittest.TestCase):
+    def test_pricing_catalog_covers_selected_pilot_model(self) -> None:
+        from marketing.ai.pricing import SELECTED_PILOT_MODEL, pricing_known, conservative_call_cost_usd
+
+        self.assertTrue(pricing_known(SELECTED_PILOT_MODEL))
+        self.assertIsNotNone(conservative_call_cost_usd(SELECTED_PILOT_MODEL))
+
+    def test_spend_guard_blocks_before_call_budget(self) -> None:
+        from marketing.ai.errors import AIProviderError
+        from marketing.ai.spend_guard import SpendGuard
+
+        guard = SpendGuard(max_model_calls=1, max_estimated_cost_usd=5.0, model="gemini-2.5-flash-lite")
+        reserved = guard.authorize_live_call()
+        self.assertGreater(reserved, 0.0)
+        guard.settle_live_call(reserved_usd=reserved, actual_cost_usd=0.001)
+        with self.assertRaises(AIProviderError):
+            guard.authorize_live_call()
+
+    def test_spend_guard_requires_known_pricing_for_cost_cap(self) -> None:
+        from marketing.ai.errors import AIProviderError
+        from marketing.ai.spend_guard import SpendGuard
+
+        guard = SpendGuard(max_estimated_cost_usd=1.0, model="totally-unknown-model-xyz")
+        with self.assertRaises(AIProviderError):
+            guard.authorize_live_call()
+
+    def test_provider_retries_consume_call_budget(self) -> None:
+        from marketing.ai.provider import AIProvider, AIProviderError, AIResponse, ProviderUsage
+        from marketing.ai.spend_guard import SpendGuard
+
+        class Flaky(AIProvider):
+            name = "flaky"
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.attempts = 0
+
+            def generate_text(self, prompt: str, **kwargs):  # type: ignore[no-untyped-def]
+                def _call():
+                    self.attempts += 1
+                    if self.attempts < 2:
+                        raise AIProviderError("rate", retryable=True, status_code=429)
+                    return AIResponse(
+                        text="{}",
+                        json_data={},
+                        model=self.config.model,
+                        provider=self.name,
+                        usage=ProviderUsage(input_tokens=10, output_tokens=5, source="provider_reported"),
+                        mode="live",
+                    )
+
+                return self._with_retries("generate_text", _call)
+
+        guard = SpendGuard(max_model_calls=2, max_estimated_cost_usd=5.0, model="gemini-2.5-flash-lite")
+        cfg = ProviderConfig(provider="mock", model="gemini-2.5-flash-lite", enable_cache=False, max_retries=2)
+        p = Flaky(cfg, spend_guard=guard)
+        out = p.generate_text("hi")
+        self.assertEqual(out.text, "{}")
+        self.assertEqual(guard.model_calls_used, 2)
+        with self.assertRaises(AIProviderError):
+            p.generate_text("again")
+
+    def test_packaging_rejects_nonempty_env_example_keys(self) -> None:
+        import prepare_submission as prep
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            prep.cmd_stage(stage, fresh=True)
+            env_ex = stage / ".env.example"
+            env_ex.write_text("GOOGLE_API_KEY=not-a-real-key-but-nonempty\nOPENAI_API_KEY=\n", encoding="utf-8")
+            errors = prep._validate_run_coherence(stage) if hasattr(prep, "_validate_run_coherence") else []
+            # Soft path: call validate with require_reports False still checks banned content,
+            # but credential placeholder check lives in _validate_run_coherence.
+            # Ensure the helper flags the nonempty key when reports validation runs over stage files.
+            from prepare_submission import _validate_run_coherence
+
+            # Create minimal report stubs so coherence reaches credential scan.
+            (stage / "evaluation").mkdir(exist_ok=True)
+            (stage / "evaluation" / "evaluation.md").write_text("# eval\n", encoding="utf-8")
+            (stage / "evaluation" / "usage_report.md").write_text("# usage\n", encoding="utf-8")
+            tdir = stage / "traces" / "scored"
+            tdir.mkdir(parents=True, exist_ok=True)
+            # Skip full 500 traces — function will error on count, but should also flag key.
+            errs = _validate_run_coherence(stage)
+            self.assertTrue(any("non-empty credential placeholder" in e for e in errs))
+
+
 class FallbackUsageTests(unittest.TestCase):
     def test_synthesis_fallback_on_deterministic_provider(self) -> None:
         from marketing.ai.fallback import DeterministicFallbackProvider
