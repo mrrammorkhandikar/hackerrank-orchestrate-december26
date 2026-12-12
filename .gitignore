@@ -1,0 +1,60 @@
+# Development transcript (keep local; do not commit)
+log.txt
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Generated submission / challenge artifacts
+/output.csv
+code.zip
+chat_transcript.zip
+agent-trace.zip
+*.zip
+
+# Temporary inspection / probe outputs
+code/docs/_phase1_analyze_out.txt
+code/docs/_phase1_analyze_temp.py
+code/docs/_phase1_inspect_csv.py
+code/docs/_phase1_inspect_sqlite.py
+code/docs/_phase1_probe_extra.py
+code/docs/_phase1_sqlite_full_report.py
+code/docs/_phase2_probe.py
+code/docs/_phase*_probe*.py
+code/docs/_tmp*
+*.tmp
+*.temp
+.cache/
+
+# Agent / Cursor local
+agent-transcripts/
+.cursor/
+terminals/
