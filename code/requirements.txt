@@ -9,3 +9,7 @@ google-genai>=1.0.0
 
 # Image dimensions / safe resize
 Pillow>=10.0.0
+
+# Optional: video metadata + frame stills when FFmpeg is unavailable
+# (frame extraction is not semantic understanding)
+opencv-python-headless>=4.8.0

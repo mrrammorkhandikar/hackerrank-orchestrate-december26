@@ -37,6 +37,8 @@ class VideoInspection:
     codec: str | None = None
     content_hash: str | None = None
     ffmpeg_available: bool = False
+    opencv_available: bool = False
+    backend: str | None = None
     frames: list[dict[str, Any]] = field(default_factory=list)
     audio_inspected: bool = False
     observations: list[str] = field(default_factory=list)
@@ -53,12 +55,70 @@ class VideoInspection:
             "codec": self.codec,
             "content_hash": self.content_hash,
             "ffmpeg_available": self.ffmpeg_available,
+            "opencv_available": self.opencv_available,
+            "backend": self.backend,
             "frames": list(self.frames),
             "audio_inspected": self.audio_inspected,
             "observations": list(self.observations),
             "error": self.error,
             "multimodal_mode": self.multimodal_mode,
         }
+
+
+def detect_opencv() -> bool:
+    try:
+        import cv2  # noqa: F401
+
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _opencv_metadata(path: Path) -> dict[str, Any]:
+    import cv2
+
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise RuntimeError("OpenCV could not open video")
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        frame_count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0) or None
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0) or None
+        duration_ms = None
+        if fps > 0 and frame_count > 0:
+            duration_ms = int(round((frame_count / fps) * 1000.0))
+        fourcc = int(cap.get(cv2.CAP_PROP_FOURCC) or 0)
+        codec = "".join(chr((fourcc >> (8 * i)) & 0xFF) for i in range(4)).strip() or None
+        return {
+            "duration_ms": duration_ms,
+            "width": width,
+            "height": height,
+            "codec": codec,
+            "fps": fps,
+            "frame_count": int(frame_count) if frame_count else None,
+        }
+    finally:
+        cap.release()
+
+
+def _opencv_extract_frame(path: Path, timestamp_ms: int, output_path: Path) -> Path:
+    import cv2
+
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise RuntimeError("OpenCV could not open video for frame extraction")
+    try:
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(timestamp_ms))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            raise RuntimeError(f"OpenCV failed to read frame at {timestamp_ms}ms")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if not cv2.imwrite(str(output_path), frame):
+            raise RuntimeError("OpenCV imwrite failed")
+        return output_path
+    finally:
+        cap.release()
 
 
 def validate_timestamp_ms(
@@ -142,38 +202,67 @@ def inspect_video(
     frame_dir: Path | None = None,
     inspect_audio: bool = False,
 ) -> VideoInspection:
+    """Inspect video metadata and optionally extract frames.
+
+    Prefer FFmpeg/ffprobe. When unavailable, fall back to OpenCV for duration,
+    dimensions, and frame stills only. Frame extraction is not semantic understanding.
+    """
     p = Path(path)
     tools = detect_ffmpeg()
-    result = VideoInspection(path=str(p), exists=p.is_file(), ffmpeg_available=tools.available)
+    opencv_ok = detect_opencv()
+    result = VideoInspection(
+        path=str(p),
+        exists=p.is_file(),
+        ffmpeg_available=tools.available,
+        opencv_available=opencv_ok,
+    )
     if not result.exists:
         result.error = "Video file not found."
         return result
 
     result.content_hash = _file_hash(p)
-    if not tools.available:
-        result.error = "FFmpeg/ffprobe not available; metadata and frame extraction blocked."
-        result.observations.append("Cannot inspect frames without FFmpeg.")
+    use_ffmpeg = tools.available
+    use_opencv = (not use_ffmpeg) and opencv_ok
+    if not use_ffmpeg and not use_opencv:
+        result.error = (
+            "FFmpeg/ffprobe not available and OpenCV unavailable; "
+            "metadata and frame extraction blocked."
+        )
+        result.observations.append("Cannot inspect frames without FFmpeg or OpenCV.")
         if inspect_audio:
             result.observations.append("Audio was not inspected.")
         return result
 
     try:
-        meta = _ffprobe_metadata(tools.ffprobe, p)  # type: ignore[arg-type]
-        fmt = meta.get("format") or {}
-        duration_s = float(fmt.get("duration") or 0)
-        result.duration_ms = int(round(duration_s * 1000))
-        for stream in meta.get("streams") or []:
-            if stream.get("codec_type") == "video":
-                result.width = int(stream.get("width") or 0) or None
-                result.height = int(stream.get("height") or 0) or None
-                result.codec = stream.get("codec_name")
-                break
+        if use_ffmpeg:
+            result.backend = "ffmpeg"
+            meta = _ffprobe_metadata(tools.ffprobe, p)  # type: ignore[arg-type]
+            fmt = meta.get("format") or {}
+            duration_s = float(fmt.get("duration") or 0)
+            result.duration_ms = int(round(duration_s * 1000))
+            for stream in meta.get("streams") or []:
+                if stream.get("codec_type") == "video":
+                    result.width = int(stream.get("width") or 0) or None
+                    result.height = int(stream.get("height") or 0) or None
+                    result.codec = stream.get("codec_name")
+                    break
+        else:
+            result.backend = "opencv"
+            meta = _opencv_metadata(p)
+            result.duration_ms = meta.get("duration_ms")
+            result.width = meta.get("width")
+            result.height = meta.get("height")
+            result.codec = meta.get("codec")
+            result.observations.append(
+                "Using OpenCV fallback for metadata/frames (FFmpeg unavailable). "
+                "Frame stills are not semantic video understanding."
+            )
         result.observations.append(
             f"Duration {result.duration_ms}ms; codec={result.codec}; "
-            f"size={result.width}x{result.height}."
+            f"size={result.width}x{result.height}; backend={result.backend}."
         )
     except Exception as exc:  # noqa: BLE001
-        result.error = f"ffprobe failed: {exc}"
+        result.error = f"Video metadata failed ({result.backend or 'unknown'}): {exc}"
         return result
 
     stamps = list(timestamps_ms or [])
@@ -198,11 +287,15 @@ def inspect_video(
             continue
         frame_path = out_dir / f"{p.stem}_{ts}ms.jpg"
         try:
-            extract_frame(tools.ffmpeg, p, ts, frame_path)  # type: ignore[arg-type]
+            if use_ffmpeg:
+                extract_frame(tools.ffmpeg, p, ts, frame_path)  # type: ignore[arg-type]
+            else:
+                _opencv_extract_frame(p, ts, frame_path)
             frame_info: dict[str, Any] = {
                 "timestamp_ms": ts,
                 "frame_path": str(frame_path),
                 "extracted": True,
+                "backend": result.backend,
             }
             if provider is not None:
                 from .image import inspect_image
@@ -213,18 +306,20 @@ def inspect_video(
                 result.multimodal_mode = img.multimodal_mode
                 if img.multimodal_mode == "deterministic_fallback":
                     result.observations.append(
-                        f"Frame at {ts}ms extracted; multimodal description unavailable (fallback)."
+                        f"Frame at {ts}ms extracted via {result.backend}; "
+                        "multimodal description unavailable (fallback)."
                     )
                 elif img.observations:
                     result.observations.append(f"Frame at {ts}ms: " + "; ".join(img.observations[:3]))
             else:
-                result.observations.append(f"Frame extracted at {ts}ms (no multimodal provider).")
+                result.observations.append(
+                    f"Frame extracted at {ts}ms via {result.backend} (no multimodal provider)."
+                )
             result.frames.append(frame_info)
         except Exception as exc:  # noqa: BLE001
-            result.frames.append({"timestamp_ms": ts, "error": str(exc)})
+            result.frames.append({"timestamp_ms": ts, "error": str(exc), "backend": result.backend})
 
     if inspect_audio:
-        # Only claim audio inspection when actually performed.
         result.observations.append("Audio inspection requested but not implemented beyond availability check.")
         result.audio_inspected = False
     else:

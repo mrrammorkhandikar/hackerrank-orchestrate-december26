@@ -17,6 +17,14 @@ from marketing.requests_loader import get_request_by_case_id
 from marketing.validate import validate_allocation_record
 from marketing.validate_claims import collect_known_ids_for_case, validate_output_record
 
+from .independent_checks import (
+    INDEPENDENT_CHECK_LIMITATIONS,
+    verify_agent_metrics_against_db,
+    verify_analyzed_comparison_arms,
+    verify_budget_reconciliation,
+    verify_proposed_test_feasibility,
+    verify_scope_ad_eligibility,
+)
 from .verdicts import CaseEvaluation, Verdict, aggregate_overall, max_severity
 
 
@@ -99,14 +107,17 @@ def evaluate_case_record(
     evidence_v = Verdict.PASS
     reasoning_v = Verdict.PASS
     decision_v = Verdict.PASS
+    funded_agent_keys: set[tuple[str, str]] = set()
 
     try:
         case_id = str(record.get("case_id") or "")
         request = get_request_by_case_id(case_id, prefer_sample=prefer_sample, paths=dataset)
         ctx = build_case_context(case_id, paths=dataset, evidence=store, prefer_sample=prefer_sample)
+        # Non-authoritative cross-check only. Hard verdicts prefer independent_checks + validators.
         independent = decide_for_context(ctx, store)
         trace_steps.append("reconstructed_case_context")
-        trace_steps.append("independent_decide_for_context")
+        trace_steps.append("independent_db_metric_checks")
+        trace_steps.append("crosscheck_decide_for_context")
 
         allocations = _parse_json_field(record, "allocations_json")
         metrics = _parse_json_field(record, "decision_metrics_json")
@@ -114,6 +125,27 @@ def evaluate_case_record(
         comparisons = _parse_json_field(record, "comparisons_json")
         refs = _parse_json_field(record, "evidence_refs_json")
         rationale = str(record.get("rationale") or "")
+
+        # --- Independent DB checks (do not rely on decide_for_context for pass/fail) ---
+        budget_check = verify_budget_reconciliation(
+            request=request,
+            allocations=allocations,
+            unallocated_budget_usd=record.get("unallocated_budget_usd"),
+        )
+        eligibility_check = verify_scope_ad_eligibility(
+            store, request=request, allocations=allocations
+        )
+        for err in budget_check.hard_errors + eligibility_check.hard_errors:
+            decision_v = Verdict.FAIL
+            hard_violation = True
+            constraint_violations.append(err)
+            reasons.append(f"Independent check: {err}")
+            severity = max_severity(severity, "critical")
+        for err in budget_check.soft_errors + eligibility_check.soft_errors:
+            reasons.append(f"Independent note: {err}")
+            if decision_v == Verdict.PASS:
+                decision_v = Verdict.PARTIAL
+            severity = max_severity(severity, "medium")
 
         # --- Evidence dimension ---
         if ctx.brief is None:
@@ -226,136 +258,95 @@ def evaluate_case_record(
                     decision_v = Verdict.PARTIAL
                 severity = max_severity(severity, "high")
 
-        # Peer exclusion / campaign ownership already in validate_allocation_record.
-        # Compare agent allocation to independent reconstruction (not requiring gold).
+        # Cross-check vs decide_for_context is informational only (not authoritative).
         indep_set = {(a.ad_id, a.scope_id, Decimal(str(a.allocation_usd))) for a in independent.allocations}
         agent_set = {_alloc_key(a) for a in allocations}
-        if agent_set != indep_set:
-            # Feasible alternative is PARTIAL, not automatic FAIL.
-            if validation.ok:
-                decision_v = Verdict.PARTIAL if decision_v == Verdict.PASS else decision_v
-                reasons.append(
-                    "Allocation differs from independent deterministic reconstruction "
-                    "(feasibility alone is not proof of optimality)"
-                )
-                improvements.append("Review objective scoring vs independent optimize_budget result")
-                severity = max_severity(severity, "medium")
-            else:
-                decision_v = Verdict.FAIL
-                hard_violation = True
+        if agent_set != indep_set and validation.ok:
+            decision_v = Verdict.PARTIAL if decision_v == Verdict.PASS else decision_v
+            reasons.append(
+                "Allocation differs from deterministic decision-engine cross-check "
+                "(informational; feasibility verified independently)"
+            )
+            improvements.append("Review objective scoring vs optimize_budget cross-check")
+            severity = max_severity(severity, "medium")
 
         unalloc = _dec(record.get("unallocated_budget_usd"))
-        if unalloc is not None and validation.ok:
-            total = sum((_alloc_key(a)[2] for a in allocations), Decimal("0")) + unalloc
-            if total != _dec(request.budget_usd):
+
+        # --- Reasoning dimension: DB-recomputed metrics (authoritative for values) ---
+        funded_agent_keys = {(a, s) for a, s, amt in agent_set if amt > 0}
+        metric_check = verify_agent_metrics_against_db(
+            store,
+            request=request,
+            agent_metrics=metrics,
+            funded_keys=funded_agent_keys,
+        )
+        for err in metric_check.hard_errors:
+            reasoning_v = Verdict.FAIL
+            reasons.append(f"Independent metric check: {err}")
+            metric_discrepancies.append({"type": "independent_hard", "detail": err})
+            if "secondary limit" in err.lower() or "fails independent secondary" in err.lower():
                 decision_v = Verdict.FAIL
                 hard_violation = True
-                constraint_violations.append("budget_identity_broken")
-                severity = max_severity(severity, "critical")
+                constraint_violations.append(err)
+            severity = max_severity(severity, "high")
+        for err in metric_check.soft_errors:
+            reasons.append(f"Independent metric note: {err}")
+            reasoning_v = Verdict.PARTIAL if reasoning_v == Verdict.PASS else reasoning_v
+            severity = max_severity(severity, "medium")
 
-        # --- Reasoning dimension ---
-        indep_metrics = {
-            _metric_key(m): m for m in (independent.decision_metrics or []) if isinstance(m, dict)
-        }
+        # Every funded agent placement must have a metric row.
         agent_metrics = {_metric_key(m): m for m in metrics}
-        # Required metrics: every funded agent placement must have a metric row;
-        # also flag when independent funded placements are missing from agent metrics.
-        funded_agent_keys = {(a, s) for a, s, _ in agent_set}
-        funded_indep_keys = {(a.ad_id, a.scope_id) for a in independent.allocations}
-        required_metric_keys = funded_agent_keys | funded_indep_keys
-        for key in sorted(required_metric_keys):
-            indep_m = indep_metrics.get(key)
+        for key in sorted(funded_agent_keys):
             if key not in agent_metrics:
                 metric_discrepancies.append(
-                    {
-                        "type": "missing_metric",
-                        "ad_scope": f"{key[0]}@{key[1]}",
-                        "independent": {
-                            "primary": ((indep_m or {}).get("primary") or {}).get("value"),
-                            "secondary": ((indep_m or {}).get("secondary") or {}).get("value"),
-                        },
-                    }
+                    {"type": "missing_metric", "ad_scope": f"{key[0]}@{key[1]}"}
                 )
                 reasoning_v = Verdict.PARTIAL if reasoning_v == Verdict.PASS else reasoning_v
                 reasons.append(f"Missing decision metric for {key[0]}@{key[1]}")
                 severity = max_severity(severity, "medium")
-            elif indep_m is not None:
-                a_m = agent_metrics[key]
-                for side in ("primary", "secondary"):
-                    iv = (indep_m.get(side) or {}).get("value")
-                    av = (a_m.get(side) or {}).get("value")
-                    ist = (indep_m.get(side) or {}).get("status")
-                    ast = (a_m.get(side) or {}).get("status")
-                    if ist != ast:
-                        metric_discrepancies.append(
-                            {
-                                "type": "status_mismatch",
-                                "side": side,
-                                "ad_scope": f"{key[0]}@{key[1]}",
-                                "independent": ist,
-                                "agent": ast,
-                            }
-                        )
-                        reasoning_v = Verdict.PARTIAL if reasoning_v != Verdict.FAIL else reasoning_v
-                        severity = max_severity(severity, "medium")
-                    elif iv is not None and av is not None and _dec(iv) != _dec(av):
-                        metric_discrepancies.append(
-                            {
-                                "type": "value_mismatch",
-                                "side": side,
-                                "ad_scope": f"{key[0]}@{key[1]}",
-                                "independent": iv,
-                                "agent": av,
-                            }
-                        )
-                        reasoning_v = Verdict.FAIL
-                        reasons.append(f"Metric value mismatch on {side} for {key[0]}@{key[1]}")
-                        severity = max_severity(severity, "high")
 
         # Zero-denominator / pending handling: agent should not invent numeric secondary when unavailable
         for m in metrics:
             sec = m.get("secondary") or {}
             if sec.get("status") in {"unavailable", "pending"} and sec.get("value") not in (None,):
-                # pending/unavailable should use null value
                 reasoning_v = Verdict.FAIL
                 reasons.append("Secondary value present while status is pending/unavailable")
                 severity = max_severity(severity, "high")
 
-        # Comparisons: analyzed IDs must exist; proposed must have null comparison_id
+        # Comparisons: independent arm reconstruction + structural checks
+        ab_check = verify_analyzed_comparison_arms(
+            store, request=request, comparisons=comparisons
+        )
+        for err in ab_check.hard_errors:
+            reasoning_v = Verdict.FAIL
+            hard_violation = True
+            reasons.append(f"Independent A/B check: {err}")
+            severity = max_severity(severity, "critical")
+        for err in ab_check.soft_errors:
+            reasons.append(f"Independent A/B note: {err}")
+            reasoning_v = Verdict.PARTIAL if reasoning_v == Verdict.PASS else reasoning_v
+            severity = max_severity(severity, "medium")
+
+        pricing_check = verify_proposed_test_feasibility(
+            request=request,
+            comparisons=comparisons,
+            unallocated_budget_usd=record.get("unallocated_budget_usd"),
+        )
+        for err in pricing_check.hard_errors:
+            reasoning_v = Verdict.FAIL
+            reasons.append(f"Independent pricing check: {err}")
+            severity = max_severity(severity, "high")
+        for err in pricing_check.soft_errors:
+            reasons.append(f"Independent pricing note: {err}")
+            reasoning_v = Verdict.PARTIAL if reasoning_v == Verdict.PASS else reasoning_v
+            improvements.append(err)
+            severity = max_severity(severity, "medium")
+
         for cmp in comparisons:
             status = cmp.get("status")
-            if status == "analyzed":
-                cid = cmp.get("comparison_id")
-                if not cid:
-                    reasoning_v = Verdict.FAIL
-                    reasons.append("Analyzed comparison missing comparison_id")
-                else:
-                    specific = store.get_ab_test_rows(comparison_id=str(cid), as_of=as_of, include_future=True)
-                    # Still fail if comparison_id does not exist at all in the DB.
-                    any_rows = store.get_ab_test_rows(comparison_id=str(cid), include_future=True)
-                    if not any_rows:
-                        reasoning_v = Verdict.FAIL
-                        hard_violation = True
-                        reasons.append(f"Fabricated or unknown comparison_id {cid}")
-                        severity = max_severity(severity, "critical")
-                    elif not specific:
-                        reasoning_v = Verdict.FAIL
-                        hard_violation = True
-                        reasons.append(f"Comparison {cid} not available by as_of {as_of}")
-                        severity = max_severity(severity, "critical")
-            elif status == "proposed":
-                if cmp.get("comparison_id") is not None:
-                    reasoning_v = Verdict.PARTIAL if reasoning_v != Verdict.FAIL else reasoning_v
-                    reasons.append("Proposed comparison must use null comparison_id")
-                # Feasibility fields only when explicit per-arm / setup pricing is present.
-                from marketing.propose import extract_test_pricing_from_question
-
-                pricing = extract_test_pricing_from_question(request.question or "")
-                if pricing.get("price_per_arm_usd") or pricing.get("setup_fee_usd"):
-                    if "fits_budget" not in cmp and "estimated_cost_usd" not in cmp:
-                        reasoning_v = Verdict.PARTIAL if reasoning_v != Verdict.FAIL else reasoning_v
-                        reasons.append("Request supplies test pricing but proposed comparison lacks cost fields")
-                        improvements.append("Include estimated_cost_usd / fits_budget when request supplies prices")
+            if status == "proposed" and cmp.get("comparison_id") is not None:
+                reasoning_v = Verdict.PARTIAL if reasoning_v != Verdict.FAIL else reasoning_v
+                reasons.append("Proposed comparison must use null comparison_id")
 
         # Creative: non-empty is not proof of accuracy
         if creatives:
@@ -433,6 +424,10 @@ def evaluate_case_record(
                 "independent_allocations": len(independent.allocations),
                 "agent_allocations": len(allocations),
                 "as_of": as_of,
+                "independent_check_limitations": list(INDEPENDENT_CHECK_LIMITATIONS),
+                "db_metric_keys_checked": sorted(
+                    f"{a}@{s}" for a, s in funded_agent_keys
+                ),
             },
         )
     finally:

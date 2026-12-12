@@ -87,7 +87,11 @@ def main(argv: list[str] | None = None) -> int:
         run_label=args.run_label,
         limitations=[
             "Semantic visual understanding is unmarked or UNVERIFIED without live multimodal inspection.",
-            "Independent reconstruction uses the deterministic decision engine; alternatives may be feasible.",
+            "Hard feasibility, budget, eligibility, and funded secondary-limit checks use direct DB queries "
+            "and marketing.metrics primitives (evaluation.independent_checks), not decide_for_context alone.",
+            "decide_for_context remains a non-authoritative allocation cross-check; feasible alternatives "
+            "may differ without automatic FAIL.",
+            "Net-value unit economics and creative visual semantics have documented independent-check gaps.",
             "This report is not a substitute for the final 500-case scored evaluation.md unless run_label says so.",
         ],
         extra_summary={

@@ -198,17 +198,43 @@ def recommendations_from_still_or_image(
                     dims = f"{asset['width']}x{asset['height']}"
                 ref = f"Inspected image asset order={asset.get('order')}" + (f" ({dims})" if dims else "")
                 break
+    headline = None
     if observation and observation.text and observation.text.headline_or_offer:
-        ref = (ref + "; " if ref else "") + observation.text.headline_or_offer
+        headline = observation.text.headline_or_offer
+        ref = (ref + "; " if ref else "") + headline
+    elif observation and observation.text and observation.text.ad_copy:
+        headline = observation.text.ad_copy.split(".")[0][:120]
+        ref = (ref + "; " if ref else "") + headline
+
+    # Answer the asked creative question with exact quoted copy when available.
+    if re.search(r"matching image|product card|inventory-approved|identify the matching", q):
+        proposed = (
+            f"Use the inventory-approved still for {ad_id}"
+            + (f' with on-image copy “{headline}”.' if headline else ".")
+            + " Preserve this framing for any later approved run if today's placement is blocked."
+        )
+        element = "product card image"
+    elif re.search(r"\bcup\b|framing|still", q):
+        proposed = (
+            "Test one matched follow-up still that changes only the claimed framing/cup count "
+            "while holding caption, flavor, and offer fixed. "
+            + (f'Current offer line: “{headline}”. ' if headline else "")
+            + "Do not attribute a finished multi-factor creative to a single element."
+        )
+        element = "cup count" if "cup" in q or "framing" in q else "image composition"
+    else:
+        proposed = (
+            "Keep the current still unless a single-element framing test is required. "
+            + (f'Quoted creative line: “{headline}”. ' if headline else "")
+            + "Any follow-up test should change one visual factor only."
+        )
+        element = "image composition"
+
     return [
         {
             "ad_variant_id": ad_id,
-            "element": "cup count" if "cup" in q or "framing" in q else "image composition",
-            "proposed_change": (
-                "Test a matched follow-up still that changes only the claimed framing element "
-                "while holding flavor/caption/offer fixed. Do not attribute the finished multi-factor "
-                "test to a single element."
-            ),
+            "element": element,
+            "proposed_change": proposed,
             "reference": ref,
         }
     ]

@@ -109,6 +109,29 @@ def cmd_checklist() -> int:
     return 0
 
 
+def _stage_scored_traces(stage_dir: Path) -> dict:
+    """Copy selected scored runtime traces even though they live under gitignored caches/.
+
+    Destination inside the stage (and eventual code.zip): ``traces/scored/``.
+    Does not copy checkpoints, AI caches, or other cache trees.
+    """
+    src_dir = CODE_DIR / "caches" / "traces" / "scored"
+    dest_dir = stage_dir / "traces" / "scored"
+    copied = 0
+    if not src_dir.is_dir():
+        return {"copied": 0, "source": str(src_dir), "missing_source": True}
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for path in sorted(src_dir.glob("*.json")):
+        (dest_dir / path.name).write_bytes(path.read_bytes())
+        copied += 1
+    return {
+        "copied": copied,
+        "source": str(src_dir),
+        "destination": "traces/scored/",
+        "missing_source": False,
+    }
+
+
 def cmd_stage(stage_dir: Path) -> int:
     if stage_dir.exists():
         print(f"Stage dir exists: {stage_dir} (files will be copied/overwritten individually)")
@@ -124,9 +147,16 @@ def cmd_stage(stage_dir: Path) -> int:
     if env_example.is_file():
         (stage_dir / ".env.example").write_bytes(env_example.read_bytes())
         count += 1
+    traces_info = _stage_scored_traces(stage_dir)
+    count += int(traces_info.get("copied") or 0)
     manifest = {
         "files": count,
-        "note": "Staged for code.zip; does not include dataset or credentials.",
+        "scored_traces": traces_info,
+        "note": (
+            "Staged for code.zip; does not include dataset, credentials, checkpoints, "
+            "or unrelated caches. Selected scored runtime traces are copied from "
+            "code/caches/traces/scored into traces/scored/."
+        ),
     }
     (stage_dir / "_stage_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(json.dumps(manifest, indent=2))
@@ -144,6 +174,8 @@ def cmd_validate_stage(stage_dir: Path) -> int:
     # evaluation reports may be absent until full scored run
     optional = ["evaluation/evaluation.md", "evaluation/usage_report.md"]
     present_optional = [r for r in optional if (stage_dir / r).is_file()]
+    trace_dir = stage_dir / "traces" / "scored"
+    trace_count = len(list(trace_dir.glob("*.json"))) if trace_dir.is_dir() else 0
     banned = []
     for path in stage_dir.rglob("*"):
         if path.is_dir():
@@ -151,9 +183,12 @@ def cmd_validate_stage(stage_dir: Path) -> int:
         rel = str(path.relative_to(stage_dir)).replace("\\", "/")
         if "dataset/" in rel or rel.endswith(".env") or "/caches/" in rel:
             banned.append(rel)
+        if "checkpoints" in rel.replace("\\", "/").split("/"):
+            banned.append(rel)
     report = {
         "missing_required": missing,
         "optional_reports_present": present_optional,
+        "scored_trace_count": trace_count,
         "banned_found": banned,
         "ok": not missing and not banned,
     }

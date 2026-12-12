@@ -166,6 +166,169 @@ def _apply_shared_cap_spend(
         spent_by_group[group_key] = spent_by_group.get(group_key, ZERO) + amount
 
 
+def resolve_exclusive_package_scopes(
+    constraints: RequestConstraints,
+    scopes: Sequence[dict[str, Any]],
+) -> None:
+    """Attach scope_id to package legs using region/city hints from case scopes."""
+    by_region: dict[str, list[str]] = {}
+    for s in scopes:
+        sid = str(s.get("scope_id") or "")
+        if not sid:
+            continue
+        for field_name in ("region", "city", "market", "country"):
+            val = str(s.get(field_name) or "").strip().lower()
+            if val:
+                by_region.setdefault(val, []).append(sid)
+    for package in constraints.exclusive_booking_packages:
+        for leg in package.get("legs") or []:
+            if leg.get("scope_id"):
+                continue
+            hint = str(leg.get("region_hint") or "").strip().lower()
+            matches = by_region.get(hint) or []
+            if len(matches) == 1:
+                leg["scope_id"] = matches[0]
+            elif len(matches) > 1:
+                # Prefer eligible scopes when annotated.
+                eligible = [
+                    str(s.get("scope_id"))
+                    for s in scopes
+                    if str(s.get("scope_id")) in matches and s.get("eligible") in (1, "1", True)
+                ]
+                if len(eligible) == 1:
+                    leg["scope_id"] = eligible[0]
+                elif eligible:
+                    leg["scope_id"] = eligible[0]
+                else:
+                    leg["scope_id"] = matches[0]
+
+
+def _package_secondary_ok(package: dict[str, Any], request: MarketingRequest) -> bool | None:
+    uninstalls = Decimal("0")
+    installs = Decimal("0")
+    have = False
+    for leg in package.get("legs") or []:
+        if leg.get("projected_uninstalls") is None or leg.get("projected_installs") is None:
+            continue
+        have = True
+        uninstalls += Decimal(str(leg["projected_uninstalls"]))
+        installs += Decimal(str(leg["projected_installs"]))
+    if not have or installs <= 0:
+        return None
+    rate = (uninstalls / installs * Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    op = request.secondary_operator
+    limit = request.secondary_limit_pct
+    if op == "<=":
+        return rate <= limit
+    if op == ">=":
+        return rate >= limit
+    if op == "<":
+        return rate < limit
+    if op == ">":
+        return rate > limit
+    return None
+
+
+def allocate_exclusive_booking_packages(
+    candidates: Sequence[AdScopeEvidence],
+    request: MarketingRequest,
+    constraints: RequestConstraints,
+) -> OptimizationResult:
+    """Choose at most one mutually exclusive fixed booking package using projected counts."""
+    budget = request.budget_usd
+    scope_caps: dict[str, Decimal | None] = {}
+    candidate_by_key = {(c.ad_id, c.scope_id): c for c in candidates}
+    for c in candidates:
+        scope_caps.setdefault(c.scope_id, c.scope_max_spend_usd)
+
+    best: dict[str, Any] | None = None
+    best_score = Decimal("-1")
+    notes: list[str] = []
+
+    for package in constraints.exclusive_booking_packages:
+        legs = list(package.get("legs") or [])
+        if not legs:
+            continue
+        if any(not leg.get("scope_id") or not leg.get("ad_id") for leg in legs):
+            notes.append(f"Package {package.get('label')!r} missing resolved ad/scope; skipped.")
+            continue
+        total_cost = sum((Decimal(str(leg["allocation_usd"])) for leg in legs), ZERO)
+        if total_cost > budget:
+            notes.append(f"Package {package.get('label')!r} exceeds budget; skipped.")
+            continue
+        # Scope / ad caps
+        feasible = True
+        for leg in legs:
+            sid = str(leg["scope_id"])
+            amount = Decimal(str(leg["allocation_usd"]))
+            cap = scope_caps.get(sid)
+            if cap is not None and amount > cap:
+                feasible = False
+                notes.append(f"Package {package.get('label')!r} exceeds scope cap {sid}.")
+                break
+            cand = candidate_by_key.get((str(leg["ad_id"]), sid))
+            if cand is not None and cand.ad_max_spend_usd is not None and amount > cand.ad_max_spend_usd:
+                feasible = False
+                notes.append(f"Package {package.get('label')!r} exceeds ad cap {leg['ad_id']}.")
+                break
+            # Prefer eligible scopes; reject ineligible.
+            if cand is not None and not cand.eligible:
+                feasible = False
+                notes.append(f"Package {package.get('label')!r} uses ineligible scope {sid}.")
+                break
+        if not feasible:
+            continue
+
+        sec_ok = _package_secondary_ok(package, request)
+        if sec_ok is False:
+            notes.append(
+                f"Package {package.get('label')!r} fails projected secondary "
+                f"{request.secondary_metric} {request.secondary_operator} {request.secondary_limit_pct}."
+            )
+            continue
+
+        outcomes = sum((Decimal(str(leg.get("projected_outcomes") or 0)) for leg in legs), ZERO)
+        if request.objective == "cost_per_outcome":
+            score = (outcomes / total_cost) if total_cost > 0 else ZERO
+        elif request.objective == "net_value":
+            unit = request.outcome_value_usd or ZERO
+            incentive = request.incentive_cost_usd or ZERO
+            score = outcomes * (unit - incentive) - total_cost
+        else:
+            score = outcomes
+
+        if score > best_score:
+            best_score = score
+            best = package
+
+    if best is None:
+        return OptimizationResult(
+            allocations=[],
+            unallocated_budget_usd=_money(request.budget_usd),
+            objective_score=ZERO,
+            method="exclusive_packages_none_feasible",
+            notes=notes or ["No exclusive booking package cleared limits and caps."],
+        )
+
+    lines = [
+        AllocationLine(
+            ad_id=str(leg["ad_id"]),
+            scope_id=str(leg["scope_id"]),
+            allocation_usd=_money(Decimal(str(leg["allocation_usd"]))),
+        )
+        for leg in best["legs"]
+    ]
+    allocated = sum((ln.allocation_usd for ln in lines), ZERO)
+    notes.append(f"Selected exclusive booking package {best.get('label')!r}.")
+    return OptimizationResult(
+        allocations=lines,
+        unallocated_budget_usd=_money(request.budget_usd - allocated),
+        objective_score=best_score,
+        method="exclusive_booking_package",
+        notes=notes,
+    )
+
+
 def greedy_allocate(
     candidates: Sequence[AdScopeEvidence],
     request: MarketingRequest,
@@ -183,6 +346,9 @@ def greedy_allocate(
             method="hold",
             notes=["Funding held; full budget left unallocated."],
         )
+
+    if constraints.exclusive_booking_packages:
+        return allocate_exclusive_booking_packages(candidates, request, constraints)
 
     if constraints.funding_blocked_by_unresolved():
         return OptimizationResult(

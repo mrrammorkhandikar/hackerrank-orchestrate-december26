@@ -56,6 +56,8 @@ class RequestConstraints:
     max_total_spend_usd: Decimal | None = None
     allocation_increment_usd: Decimal | None = None
     fixed_bookings: list[dict[str, Any]] = field(default_factory=list)
+    # Mutually exclusive media-plan packages (buy at most one). Each package has legs.
+    exclusive_booking_packages: list[dict[str, Any]] = field(default_factory=list)
     shared_caps: list[dict[str, Any]] = field(default_factory=list)
     ad_economics: list[dict[str, Any]] = field(default_factory=list)
     stress_tests: list[str] = field(default_factory=list)
@@ -82,6 +84,7 @@ class RequestConstraints:
                 str(self.allocation_increment_usd) if self.allocation_increment_usd is not None else None
             ),
             "fixed_bookings": list(self.fixed_bookings),
+            "exclusive_booking_packages": list(self.exclusive_booking_packages),
             "shared_caps": list(self.shared_caps),
             "ad_economics": list(self.ad_economics),
             "stress_tests": list(self.stress_tests),
@@ -129,6 +132,7 @@ class RequestConstraints:
             if payload.get(key) is not None:
                 setattr(rc, key, Decimal(str(payload[key])))
         rc.fixed_bookings = list(payload.get("fixed_bookings") or [])
+        rc.exclusive_booking_packages = list(payload.get("exclusive_booking_packages") or [])
         rc.shared_caps = list(payload.get("shared_caps") or [])
         rc.ad_economics = list(payload.get("ad_economics") or [])
         rc.stress_tests = list(payload.get("stress_tests") or [])
@@ -215,6 +219,99 @@ _FIXED_BOOKING = re.compile(
     r"\b(?:book|buy|fund|reserve)\s+(?:exactly|only)\s+\$?\s*(\d+(?:\.\d+)?)\b",
     re.I,
 )
+
+# Single-leg package: "Seattle video: spend $60 on ad_13 in Seattle for 12 qualifying ... from 20 installs with 3 expected uninstalls"
+_PACKAGE_SINGLE = re.compile(
+    r"(?P<label>[^.:\n]{3,80}?):\s*spend\s+\$?(?P<spend>\d+(?:\.\d+)?)\s+on\s+"
+    r"(?P<ad>ad_\d+)\s+in\s+(?P<region>[A-Za-z][A-Za-z .'-]{1,40}?)\s+for\s+"
+    r"(?P<outcomes>\d+)\s+qualifying\s+orders?\s+from\s+(?P<installs>\d+)\s+installs?"
+    r"(?:\s+with\s+(?P<uninstalls>\d+)\s+expected\s+uninstalls?)?",
+    re.I,
+)
+
+# Bundle first leg: "Two-market bundle: spend $42 on Seattle ad_13 for 10 qualifying orders and $58 on Boston ad_12 for 7"
+_PACKAGE_BUNDLE = re.compile(
+    r"(?P<label>[^.:\n]{3,80}?):\s*spend\s+\$?(?P<spend1>\d+(?:\.\d+)?)\s+on\s+"
+    r"(?P<region1>[A-Za-z][A-Za-z .'-]{1,40}?)\s+(?P<ad1>ad_\d+)\s+for\s+"
+    r"(?P<outcomes1>\d+)\s+qualifying\s+orders?\s+and\s+\$?(?P<spend2>\d+(?:\.\d+)?)\s+on\s+"
+    r"(?P<region2>[A-Za-z][A-Za-z .'-]{1,40}?)\s+(?P<ad2>ad_\d+)\s+for\s+"
+    r"(?P<outcomes2>\d+)",
+    re.I,
+)
+
+_BUNDLE_SECONDARY = re.compile(
+    r"(?:bundle\s+projects?|projects?)\s+(?P<u1>\d+)\s+uninstall\s+from\s+(?P<i1>\d+)\s+"
+    r"(?P<r1>[A-Za-z][A-Za-z .'-]{1,40}?)\s+installs?\s+and\s+(?P<u2>\d+)\s+from\s+"
+    r"(?P<i2>\d+)\s+(?P<r2>[A-Za-z][A-Za-z .'-]{1,40}?)\s+installs?",
+    re.I,
+)
+
+
+def parse_exclusive_booking_packages(question: str) -> list[dict[str, Any]]:
+    """Parse mutually exclusive fixed media-plan booking packages from question text.
+
+    General pattern used by projected booking-option requests. Does not hardcode case IDs.
+    """
+    if not re.search(r"fixed\s+booking\s+options?|cannot\s+be\s+prorated|buy\s+each\s+option\s+at\s+most\s+once", question, re.I):
+        return []
+
+    packages: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+
+    for m in _PACKAGE_BUNDLE.finditer(question):
+        label = m.group("label").strip()
+        if label.lower() in seen_labels:
+            continue
+        seen_labels.add(label.lower())
+        legs = [
+            {
+                "ad_id": m.group("ad1"),
+                "region_hint": m.group("region1").strip(),
+                "allocation_usd": m.group("spend1"),
+                "projected_outcomes": int(m.group("outcomes1")),
+            },
+            {
+                "ad_id": m.group("ad2"),
+                "region_hint": m.group("region2").strip(),
+                "allocation_usd": m.group("spend2"),
+                "projected_outcomes": int(m.group("outcomes2")),
+            },
+        ]
+        sec = _BUNDLE_SECONDARY.search(question[m.end() : m.end() + 220])
+        if sec:
+            # Attach installs/uninstalls to matching region legs when possible.
+            mapping = {
+                sec.group("r1").strip().lower(): (int(sec.group("u1")), int(sec.group("i1"))),
+                sec.group("r2").strip().lower(): (int(sec.group("u2")), int(sec.group("i2"))),
+            }
+            for leg in legs:
+                key = str(leg["region_hint"]).lower()
+                if key in mapping:
+                    u, i = mapping[key]
+                    leg["projected_uninstalls"] = u
+                    leg["projected_installs"] = i
+        packages.append({"label": label, "legs": legs, "exclusive": True})
+
+    for m in _PACKAGE_SINGLE.finditer(question):
+        label = m.group("label").strip()
+        if label.lower() in seen_labels:
+            continue
+        # Skip if this span was already consumed as part of a bundle label collision.
+        if "and $" in question[m.start() : m.end() + 40].lower():
+            continue
+        seen_labels.add(label.lower())
+        leg = {
+            "ad_id": m.group("ad"),
+            "region_hint": m.group("region").strip(),
+            "allocation_usd": m.group("spend"),
+            "projected_outcomes": int(m.group("outcomes")),
+            "projected_installs": int(m.group("installs")),
+        }
+        if m.group("uninstalls") is not None:
+            leg["projected_uninstalls"] = int(m.group("uninstalls"))
+        packages.append({"label": label, "legs": [leg], "exclusive": True})
+
+    return packages
 
 
 def _dec(text: str) -> Decimal | None:
@@ -432,6 +529,32 @@ def interpret_request_constraints(
                     value=val,
                     source="question",
                     confidence=0.4,
+                )
+            )
+
+    packages = parse_exclusive_booking_packages(question)
+    if packages:
+        base.exclusive_booking_packages = packages
+        base.allow_projected = True
+        base.items.append(
+            StructuredConstraint(
+                kind="fixed_booking",
+                description=(
+                    f"Parsed {len(packages)} mutually exclusive fixed booking package(s); "
+                    "projected package counts apply for option selection."
+                ),
+                value={"package_count": len(packages)},
+                source="question",
+                confidence=0.75,
+            )
+        )
+        if not any(i.kind == "allow_projected" for i in base.items):
+            base.items.append(
+                StructuredConstraint(
+                    kind="allow_projected",
+                    description="Fixed booking packages supply projected counts for option choice.",
+                    source="question",
+                    confidence=0.7,
                 )
             )
 

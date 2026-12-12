@@ -140,6 +140,10 @@ def decide_for_context(
                 ]
 
     supported = [s for s in summaries if s.classification == "supported"]
+    if constraints.exclusive_booking_packages:
+        from .optimize import resolve_exclusive_package_scopes
+
+        resolve_exclusive_package_scopes(constraints, ctx.scopes)
     opt = optimize_budget(summaries, request, constraints, strategy=strategy)  # type: ignore[arg-type]
 
     rejection: dict[str, list[str]] = {}
