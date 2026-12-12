@@ -35,16 +35,38 @@ class TextCreativeInspection:
 
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 _LATIN = re.compile(r"[A-Za-z]")
+_SPANISH_MARKERS = re.compile(
+    r"[áéíóúñü¿¡]|(\b(prueba|flujo|enlace|completa|cliente|modo de prueba|comparte)\b)",
+    re.I,
+)
+_ENGLISH_MARKERS = re.compile(
+    r"\b(the|and|with|your|before|after|complete|payment|checkout|try|share|open)\b",
+    re.I,
+)
 
 
 def _guess_language(text: str | None) -> str | None:
+    """Heuristic language signal from copy.
+
+    Latin script alone is never labeled as English — Spanish and English both use
+    Latin characters. Prefer explicit markers; otherwise report undetermined latin.
+    """
     if not text or not str(text).strip():
         return None
-    if _CJK.search(text):
+    raw = str(text)
+    if _CJK.search(raw):
         return "non_latin_script"
-    if _LATIN.search(text):
-        return "latin_script"
-    return "unknown"
+    if not _LATIN.search(raw):
+        return "unknown"
+    has_es = bool(_SPANISH_MARKERS.search(raw))
+    has_en = bool(_ENGLISH_MARKERS.search(raw))
+    if has_es and not has_en:
+        return "spanish_latin_script"
+    if has_es and has_en:
+        return "mixed_latin_script"
+    if has_en and not has_es:
+        return "english_latin_script"
+    return "latin_script_undetermined"
 
 
 def _headline_from_copy(copy: str | None) -> str | None:

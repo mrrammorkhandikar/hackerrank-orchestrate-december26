@@ -76,6 +76,20 @@ def assess_peer_comparability(
     )
 
 
+def _append_catalog_observations(assessment: PeerAssessment, obs: CreativeObservation) -> None:
+    """Record inspectable peer creative details (copy/CTA/assets) without inventing claims."""
+    if obs.text and obs.text.cta:
+        assessment.observations.append(f"CTA={obs.text.cta}")
+    if obs.text and obs.text.headline_or_offer:
+        assessment.observations.append(f"Offer/headline excerpt: {obs.text.headline_or_offer}")
+    elif obs.text and obs.text.ad_copy:
+        assessment.observations.append(f"Copy excerpt: {str(obs.text.ad_copy).strip()[:160]}")
+    for asset in obs.assets[:2]:
+        assessment.observations.append(
+            f"{asset.get('kind')} asset order={asset.get('order')} exists={asset.get('exists')}"
+        )
+
+
 def analyze_peers_for_case(
     *,
     peer_summaries: list[AdScopeEvidence],
@@ -85,16 +99,26 @@ def analyze_peers_for_case(
     paths: DatasetPaths,
     inspect_media: bool = False,
     max_inspect: int = 2,
+    peer_ads: list[dict[str, Any]] | None = None,
 ) -> list[PeerAssessment]:
+    """Assess peer ads for inspiration vs numerical benchmarks.
+
+    Peer catalog rows often lack client-scope deliveries, so they may be absent from
+    ``peer_summaries``. When ``peer_ads`` is provided, those catalog peers are assessed
+    as inspiration candidates and inspected for copy/CTA (always) and optional media.
+    """
     assessments: list[PeerAssessment] = []
+    seen: set[str] = set()
     inspected = 0
+
     for peer in peer_summaries:
         if peer.ad_source != "peer":
             continue
         assessment = assess_peer_comparability(
             peer, request=request, client_examples=client_summaries
         )
-        if inspect_media and inspected < max_inspect:
+        # Catalog text is always inspectable when available; media when requested.
+        if inspected < max_inspect:
             ad = evidence.get_ad(peer.ad_id)
             if ad:
                 obs: CreativeObservation = inspect_ad_creative(
@@ -104,17 +128,42 @@ def analyze_peers_for_case(
                     case_id=request.case_id,
                     as_of=request.as_of,
                 )
-                assessment.media_inspected = True
-                if obs.text and obs.text.cta:
-                    assessment.observations.append(f"CTA={obs.text.cta}")
-                if obs.text and obs.text.headline_or_offer:
-                    assessment.observations.append(f"Offer/headline excerpt: {obs.text.headline_or_offer}")
-                for asset in obs.assets[:2]:
-                    assessment.observations.append(
-                        f"{asset.get('kind')} asset order={asset.get('order')} exists={asset.get('exists')}"
-                    )
+                assessment.media_inspected = bool(inspect_media)
+                _append_catalog_observations(assessment, obs)
                 inspected += 1
         assessments.append(assessment)
+        seen.add(peer.ad_id)
+
+    # Peers present in the campaign catalog but not in delivery-grouped candidates.
+    for ad in peer_ads or []:
+        ad_id = str(ad.get("ad_id") or "")
+        if not ad_id or ad_id in seen:
+            continue
+        if str(ad.get("ad_source") or "").lower() != "peer":
+            continue
+        assessment = PeerAssessment(
+            ad_id=ad_id,
+            comparable=False,
+            reasons=[
+                "Peer catalog creative available for inspiration only; "
+                "no comparable client-scope delivery window for numerical benchmarks."
+            ],
+            use_as="inspiration",
+        )
+        if inspected < max_inspect:
+            obs = inspect_ad_creative(
+                ad,
+                paths=paths,
+                use_multimodal=False,
+                case_id=request.case_id,
+                as_of=request.as_of,
+            )
+            assessment.media_inspected = bool(inspect_media)
+            _append_catalog_observations(assessment, obs)
+            inspected += 1
+        assessments.append(assessment)
+        seen.add(ad_id)
+
     return assessments
 
 
@@ -123,13 +172,15 @@ def peer_inspired_recommendation(assessment: PeerAssessment) -> dict[str, Any] |
         return None
     if not assessment.observations:
         return None
+    detail = assessment.observations[0]
     return {
         "ad_variant_id": None,
         "element": "new creative inspired by peer",
         "proposed_change": (
             f"Create a new client creative inspired by peer {assessment.ad_id} "
-            f"(inspiration only; do not fund the peer). "
+            f"detail “{detail}” (inspiration only; do not fund the peer). "
             + "; ".join(assessment.observations[:2])
         ),
-        "reference": f"peer:{assessment.ad_id}",
+        "reference": f"peer:{assessment.ad_id} | {detail}",
+        "source_id": assessment.ad_id,
     }

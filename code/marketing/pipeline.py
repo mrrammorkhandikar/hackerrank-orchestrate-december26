@@ -36,7 +36,17 @@ from .validate_claims import collect_known_ids_for_case, validate_output_record
 
 
 def re_search_opening(question: str | None) -> bool:
-    return bool(re.search(r"opening|timestamp|video|shot|scene|playback", question or "", re.I))
+    return bool(
+        re.search(
+            r"opening|timestamp|video|shot|scene|playback|clip|segment",
+            question or "",
+            re.I,
+        )
+    )
+
+
+def re_search_peer(question: str | None) -> bool:
+    return bool(re.search(r"\b(peer|borrow|competitor|inspire|inspired)\b", question or "", re.I))
 
 
 @dataclass
@@ -161,6 +171,52 @@ def _binding_constraints_note(decision: DecisionResult) -> str | None:
     return " ".join(parts) if parts else None
 
 
+def _evidence_that_would_change_plan(
+    decision: DecisionResult,
+    *,
+    ctx: CaseContext | None = None,
+) -> str:
+    """Ground 'what would change the plan' in actual rejection/eligibility gaps."""
+    reasons = decision.candidate_rejection_reasons or {}
+    flattened = " ".join(r for rs in reasons.values() for r in rs).lower()
+    bits: list[str] = []
+    if "primary metric not confirmed" in flattened or "not confirmed at cutoff" in flattened:
+        bits.append(
+            "confirmed primary outcome numerators/denominators (or settled net contribution "
+            "inputs) for the rejected placements by as_of"
+        )
+    if "not eligible" in flattened or "ineligible" in flattened:
+        bits.append("an eligible, approved scope/placement for the same ad family")
+    if "secondary" in flattened and ("limit" in flattened or "fail" in flattened):
+        if ctx and ctx.request.secondary_limit_pct not in (None, ""):
+            bits.append(
+                "a confirmed secondary result within "
+                f"{ctx.request.secondary_operator} {ctx.request.secondary_limit_pct}% limit"
+            )
+        else:
+            bits.append("a confirmed secondary result within the request limit")
+    if ctx and ctx.request.objective == "net_value":
+        bits.append(
+            "reconstructed positive net contribution after offer credits/incentives and media cost "
+            "on an eligible reservation"
+        )
+    if not bits:
+        bits.append(
+            "confirmed secondary numerators/denominators for pending placements, "
+            "or a completed comparable A/B isolating the disputed creative element"
+        )
+    # De-duplicate while preserving order
+    uniq: list[str] = []
+    for b in bits:
+        if b not in uniq:
+            uniq.append(b)
+    return (
+        "Additional evidence that would change the plan: "
+        + "; ".join(uniq)
+        + ". Until that evidence exists under the request rules, leave the unsupported spend unallocated."
+    )
+
+
 def _synthesize_rationale(
     *,
     ctx: CaseContext,
@@ -244,10 +300,7 @@ def _synthesize_rationale(
             + (rule if len(rule) <= 320 else rule[:320].rsplit(" ", 1)[0] + "…")
         )
     else:
-        parts.append(
-            "Additional evidence that would change the decision: confirmed secondary numerators/denominators "
-            "for pending placements, or a completed comparable A/B isolating the disputed creative element."
-        )
+        parts.append(_evidence_that_would_change_plan(decision, ctx=ctx))
     if recommendations:
         parts.append(
             f"Creative next step: {recommendations[0].get('element')} — "
@@ -498,13 +551,18 @@ def run_case_pipeline(
 
         peer_summaries = [s for s in (decision.candidates or []) if s.ad_source == "peer"]
         client_summaries = [s for s in (decision.candidates or []) if s.ad_source != "peer"]
+        # Catalog peer creative is inspected whenever the question asks for peer inspiration,
+        # including deterministic paths (no paid multimodal required for CTA/copy citation).
+        wants_peer = re_search_peer(ctx.request.question) or bool(inspect_peer_media)
         peer_assessments = analyze_peers_for_case(
             peer_summaries=peer_summaries,
             client_summaries=client_summaries,
             request=ctx.request,
             evidence=store,
             paths=dataset,
-            inspect_media=inspect_peer_media,
+            inspect_media=bool(inspect_peer_media),
+            peer_ads=(ctx.peer_ads if wants_peer else None),
+            max_inspect=2 if wants_peer else 0,
         )
 
         from .constraints import RequestConstraints
@@ -529,18 +587,36 @@ def run_case_pipeline(
                 as_of=ctx.request.as_of,
             )
 
-        # For opening/video questions with no funded ads, include campaign ads that have segments.
-        if re_search_opening(ctx.request.question) and not funded_ad_ids:
-            for ad in ctx.campaign_ads:
-                aid = str(ad["ad_id"])
-                if aid in interesting_ad_ids:
-                    continue
+        # Opening/clip/segment questions: inspect campaign ads that actually have media +
+        # segment reports even when a funded ad has empty media_path / zero segments.
+        segment_ad_ids: list[str] = []
+        if re_search_opening(ctx.request.question):
+            def _ad_has_segments(ad_row: dict[str, Any]) -> list[dict[str, Any]]:
+                aid = str(ad_row["ad_id"])
                 dels = store.get_deliveries_by_ad(aid, as_of=ctx.request.as_of)
-                segs = store.get_video_segments_for_deliveries(
+                return store.get_video_segments_for_deliveries(
                     [str(d["delivery_id"]) for d in dels], as_of=ctx.request.as_of
                 )
-                if segs:
-                    interesting_ad_ids.append(aid)
+
+            funded_have_segments = False
+            for fid in funded_ad_ids:
+                ad = store.get_ad(fid)
+                if ad and _ad_has_segments(ad):
+                    funded_have_segments = True
+                    segment_ad_ids.append(fid)
+            if not funded_have_segments:
+                for ad in ctx.campaign_ads:
+                    aid = str(ad["ad_id"])
+                    segs = _ad_has_segments(ad)
+                    if not segs:
+                        continue
+                    # Prefer ads that also have a resolvable media_path.
+                    media = str(ad.get("media_path") or "").strip()
+                    if not media and segment_ad_ids:
+                        continue
+                    segment_ad_ids.append(aid)
+                    if aid not in interesting_ad_ids:
+                        interesting_ad_ids.append(aid)
                     if aid not in observations:
                         observations[aid] = inspect_ad_creative(
                             ad,
@@ -550,7 +626,8 @@ def run_case_pipeline(
                             case_id=case_id,
                             as_of=ctx.request.as_of,
                         )
-                    break
+                    if media:
+                        break
 
         creative_recs = build_creative_recommendations(
             request=ctx.request,
@@ -559,6 +636,7 @@ def run_case_pipeline(
             observations=observations,
             peer_assessments=peer_assessments,
             candidate_ad_ids=interesting_ad_ids,
+            segment_ad_ids=segment_ad_ids,
         )
         creative_recs = [public_recommendation(r) for r in creative_recs]
 

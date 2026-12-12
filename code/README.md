@@ -104,6 +104,25 @@ python code/tools/run_phase6d_hybrid.py --i-authorize-phase6d-live --run-name li
 
 Candidate artifacts are written under `code/dev_outputs/phase6d_hybrid_candidate/` (gitignored) until validated. After selection, promote the API-produced candidate CSV/traces/reports to root `output.csv`, `code/evaluation/`, and `code/caches/traces/scored/`.
 
+### Phase 6D.1 semantic corrections (no paid AI)
+
+After the hybrid financial lock, apply generalizable creative/semantic fixes and regenerate only affected cases into a separate candidate (does **not** overwrite root `output.csv`):
+
+```bash
+# Preserve hybrid fingerprint first (optional helper)
+python code/docs/_phase6d1_preserve_fingerprint.py
+
+# Deterministic creative re-export + financial merge (0 new paid calls)
+set MARKETING_AI_ALLOW_PAID=0
+python code/tools/run_phase6d1_semantic_corrections.py
+
+# Validate
+python code/docs/_phase6d1_validate_candidate.py
+python code/evaluation/main.py --input code/dev_outputs/phase6d1_semantic_candidate/output_candidate.csv --scored --trace-dir code/dev_outputs/phase6d1_semantic_candidate/traces/scored --report code/dev_outputs/phase6d1_semantic_candidate/evaluation/evaluation.md --usage-report code/dev_outputs/phase6d1_semantic_candidate/evaluation/usage_report.md --run-label phase6d1-semantic-500
+```
+
+See `code/docs/PHASE_6D1_SEMANTIC_CORRECTIONS.md`. Promote the candidate to root only after Phase 6E packaging authorization.
+
 Deterministic-only reproduction (no live AI):
 
 ```bash
