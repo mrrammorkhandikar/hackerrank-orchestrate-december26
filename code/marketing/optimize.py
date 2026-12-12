@@ -108,6 +108,64 @@ def _quantize_increment(amount: Decimal, increment: Decimal | None) -> Decimal:
     return _money(units * increment)
 
 
+def _shared_cap_remaining(
+    constraints: RequestConstraints,
+    *,
+    ad_id: str,
+    scope_id: str,
+    spent_by_group: dict[str, Decimal],
+) -> Decimal | None:
+    """Return the tightest remaining shared-cap headroom for this ad/scope, if any."""
+    limits: list[Decimal] = []
+    for idx, cap in enumerate(constraints.shared_caps):
+        try:
+            max_spend = Decimal(str(cap.get("max_spend_usd")))
+        except Exception:  # noqa: BLE001
+            continue
+        scope_ids = set(cap.get("scope_ids") or [])
+        ad_ids = set(cap.get("ad_ids") or [])
+        applies = False
+        if scope_ids and scope_id in scope_ids:
+            applies = True
+        if ad_ids and ad_id in ad_ids:
+            applies = True
+        if not scope_ids and not ad_ids:
+            # Cap applies to the whole plan when membership is unspecified.
+            applies = True
+        if not applies:
+            continue
+        group_key = f"shared-{idx}"
+        used = spent_by_group.get(group_key, ZERO)
+        limits.append(max(ZERO, max_spend - used))
+    if not limits:
+        return None
+    return min(limits)
+
+
+def _apply_shared_cap_spend(
+    constraints: RequestConstraints,
+    *,
+    ad_id: str,
+    scope_id: str,
+    amount: Decimal,
+    spent_by_group: dict[str, Decimal],
+) -> None:
+    for idx, cap in enumerate(constraints.shared_caps):
+        scope_ids = set(cap.get("scope_ids") or [])
+        ad_ids = set(cap.get("ad_ids") or [])
+        applies = False
+        if scope_ids and scope_id in scope_ids:
+            applies = True
+        if ad_ids and ad_id in ad_ids:
+            applies = True
+        if not scope_ids and not ad_ids:
+            applies = True
+        if not applies:
+            continue
+        group_key = f"shared-{idx}"
+        spent_by_group[group_key] = spent_by_group.get(group_key, ZERO) + amount
+
+
 def greedy_allocate(
     candidates: Sequence[AdScopeEvidence],
     request: MarketingRequest,
@@ -126,6 +184,18 @@ def greedy_allocate(
             notes=["Funding held; full budget left unallocated."],
         )
 
+    if constraints.funding_blocked_by_unresolved():
+        return OptimizationResult(
+            allocations=[],
+            unallocated_budget_usd=_money(request.budget_usd),
+            objective_score=ZERO,
+            method="unresolved_hold",
+            notes=[
+                "Unresolved funding-like constraints present; "
+                "conservatively leaving budget unallocated rather than inventing support."
+            ],
+        )
+
     supported = [
         c
         for c in candidates
@@ -141,6 +211,7 @@ def greedy_allocate(
     remaining_budget = budget
     lines: list[AllocationLine] = []
     notes: list[str] = []
+    shared_spent: dict[str, Decimal] = {}
 
     # Optional fixed bookings first (when ad/scope specified).
     for booking in constraints.fixed_bookings:
@@ -155,6 +226,11 @@ def greedy_allocate(
             notes.append(f"Fixed booking {ad_id}@{scope_id} not in supported set; skipped.")
             continue
         cap = _candidate_cap(match, scope_remaining.get(scope_id))
+        shared_rem = _shared_cap_remaining(
+            constraints, ad_id=ad_id, scope_id=scope_id, spent_by_group=shared_spent
+        )
+        if shared_rem is not None:
+            cap = min(cap, shared_rem)
         take = min(amount, cap, remaining_budget)
         take = _quantize_increment(take, constraints.allocation_increment_usd)
         if take <= 0:
@@ -163,12 +239,23 @@ def greedy_allocate(
         remaining_budget -= take
         if scope_remaining.get(scope_id) is not None:
             scope_remaining[scope_id] = scope_remaining[scope_id] - take  # type: ignore[operator]
+        _apply_shared_cap_spend(
+            constraints, ad_id=ad_id, scope_id=scope_id, amount=take, spent_by_group=shared_spent
+        )
         ranked = [c for c in ranked if not (c.ad_id == ad_id and c.scope_id == scope_id)]
 
     for cand in ranked:
         if remaining_budget <= 0:
             break
         cap = _candidate_cap(cand, scope_remaining.get(cand.scope_id))
+        shared_rem = _shared_cap_remaining(
+            constraints,
+            ad_id=cand.ad_id,
+            scope_id=cand.scope_id,
+            spent_by_group=shared_spent,
+        )
+        if shared_rem is not None:
+            cap = min(cap, shared_rem)
         take = min(cap, remaining_budget)
         take = _quantize_increment(take, constraints.allocation_increment_usd)
         if take <= 0:
@@ -179,6 +266,13 @@ def greedy_allocate(
         remaining_budget -= take
         if scope_remaining.get(cand.scope_id) is not None:
             scope_remaining[cand.scope_id] = scope_remaining[cand.scope_id] - take  # type: ignore[operator]
+        _apply_shared_cap_spend(
+            constraints,
+            ad_id=cand.ad_id,
+            scope_id=cand.scope_id,
+            amount=take,
+            spent_by_group=shared_spent,
+        )
 
     allocated = sum((ln.allocation_usd for ln in lines), ZERO)
     # Unallocated is always vs the request budget (not reduced by proposed tests).
@@ -234,13 +328,17 @@ def _objective_score(
                 continue
             total += ln.allocation_usd * c.estimated_outcomes_per_usd
         return total
-    # net_value projected contribution
+    # net_value: maximize projected contribution (never reward spend for its own sake).
     total = ZERO
     for ln in lines:
         c = by_key.get((ln.ad_id, ln.scope_id))
         if not c or c.historical_spend_usd <= 0 or not c.net_value or c.net_value.value is None:
             continue
-        total += ln.allocation_usd * (c.net_value.value / c.historical_spend_usd)
+        per_dollar = c.net_value.value / c.historical_spend_usd
+        # Skip non-positive contribution placements even if somehow present.
+        if per_dollar <= 0:
+            continue
+        total += ln.allocation_usd * per_dollar
     return total
 
 
@@ -271,13 +369,22 @@ def enumerate_allocate(
         result.notes.append("Enumeration skipped (too many candidates); used greedy.")
         return result
 
+    if constraints.funding_blocked_by_unresolved():
+        return greedy_allocate(candidates, request, constraints)
+
     # Build discrete options per candidate: 0 or capped amount (and increment grid if small).
     options: list[list[tuple[AdScopeEvidence, Decimal]]] = []
+    incomplete_search = False
     for c in supported:
         cap = _candidate_cap(c, c.scope_max_spend_usd)
         if cap is Decimal("Infinity"):
             cap = request.budget_usd
         cap = min(cap, request.budget_usd)
+        shared_rem = _shared_cap_remaining(
+            constraints, ad_id=c.ad_id, scope_id=c.scope_id, spent_by_group={}
+        )
+        if shared_rem is not None:
+            cap = min(cap, shared_rem)
         amounts = {ZERO, _quantize_increment(cap, constraints.allocation_increment_usd)}
         if constraints.allocation_increment_usd and constraints.allocation_increment_usd > 0:
             step = constraints.allocation_increment_usd
@@ -286,12 +393,14 @@ def enumerate_allocate(
                 amounts.add(_quantize_increment(x, step))
                 x += step
                 if len(amounts) > 12:
+                    incomplete_search = True
                     break
         options.append([(c, a) for a in sorted(amounts)])
 
     best: OptimizationResult | None = None
     for combo in product(*options):
         scope_used: dict[str, Decimal] = {}
+        shared_spent: dict[str, Decimal] = {}
         lines: list[AllocationLine] = []
         total = ZERO
         feasible = True
@@ -306,11 +415,27 @@ def enumerate_allocate(
             if c.ad_max_spend_usd is not None and amount > c.ad_max_spend_usd:
                 feasible = False
                 break
+            shared_rem = _shared_cap_remaining(
+                constraints,
+                ad_id=c.ad_id,
+                scope_id=c.scope_id,
+                spent_by_group=shared_spent,
+            )
+            if shared_rem is not None and amount > shared_rem:
+                feasible = False
+                break
             total += amount
             if total > request.budget_usd:
                 feasible = False
                 break
             scope_used[c.scope_id] = used + amount
+            _apply_shared_cap_spend(
+                constraints,
+                ad_id=c.ad_id,
+                scope_id=c.scope_id,
+                amount=amount,
+                spent_by_group=shared_spent,
+            )
             lines.append(AllocationLine(c.ad_id, c.scope_id, amount))
         if not feasible:
             continue
@@ -323,6 +448,7 @@ def enumerate_allocate(
             unallocated_budget_usd=unallocated,
             objective_score=score,
             method="enumerate",
+            notes=(["Bounded enumeration truncated amount grid; search may be incomplete."] if incomplete_search else []),
         )
         if best is None:
             best = cand_result
@@ -331,7 +457,11 @@ def enumerate_allocate(
         if score > best.objective_score:
             best = cand_result
         elif score == best.objective_score:
-            if request.objective == "cost_per_outcome":
+            if request.objective == "net_value":
+                # Prefer higher contribution, then less spend when contribution equal.
+                if total < best.total_allocated():
+                    best = cand_result
+            elif request.objective == "cost_per_outcome":
                 # Prefer funding supported spend when CPA equal — more allocated OK if score equal.
                 if total > best.total_allocated():
                     best = cand_result
@@ -341,6 +471,8 @@ def enumerate_allocate(
 
     if best is None:
         return greedy_allocate(candidates, request, constraints)
+    if incomplete_search and "Bounded enumeration truncated amount grid; search may be incomplete." not in best.notes:
+        best.notes.append("Bounded enumeration truncated amount grid; search may be incomplete.")
     return best
 
 

@@ -416,6 +416,7 @@ def build_ad_scope_evidence(
     ad_cap: Decimal | None = None
     rem_cap: Decimal | None = None
     limit_ids: list[str] = []
+    capacity_unit_hint: str | None = None
     for lim in limits:
         limit_ids.append(str(lim.get("limit_id")))
         evidence_ids.append(str(lim.get("limit_id")))
@@ -425,6 +426,14 @@ def build_ad_scope_evidence(
         rem = _to_decimal(lim.get("remaining_capacity"))
         if rem is not None:
             rem_cap = rem if rem_cap is None else min(rem_cap, rem)
+            reason = str(lim.get("reason") or "").lower()
+            # Infer unit hint from limit narrative; never invent USD conversion.
+            if any(tok in reason for tok in ("order", "pickup", "appointment", "fulfill", "stock", "unit")):
+                capacity_unit_hint = "fulfillment_units"
+            elif "spend" in reason or "$" in reason:
+                capacity_unit_hint = "usd_or_spend_linked"
+            else:
+                capacity_unit_hint = capacity_unit_hint or "unspecified"
 
     summary = AdScopeEvidence(
         ad_id=ad_id,
@@ -452,7 +461,7 @@ def build_ad_scope_evidence(
         scope_max_spend_usd=scope_max,
         ad_max_spend_usd=ad_cap,
         remaining_capacity=rem_cap,
-        capacity_unit_hint="fulfillment_units_or_unspecified" if rem_cap is not None else None,
+        capacity_unit_hint=capacity_unit_hint,
         limit_ids=limit_ids,
         evidence_ids=sorted(set(evidence_ids)),
         uncertainty_reasons=uncertainty,
@@ -507,6 +516,21 @@ def classify_candidate(
         reasons.append("Fulfillment remaining_capacity is exhausted.")
         summary.exclusion_reasons = reasons
         return "capacity_exhausted"
+    # Positive remaining_capacity with known non-USD units does not unlock spend above
+    # max_spend_usd; when capacity is positive but max_spend is missing, withhold funding
+    # rather than invent a dollar conversion from fulfillment units.
+    if (
+        summary.remaining_capacity is not None
+        and summary.remaining_capacity > 0
+        and summary.ad_max_spend_usd is None
+        and summary.capacity_unit_hint == "fulfillment_units"
+    ):
+        reasons.append(
+            "Positive remaining_capacity is in fulfillment units without a max_spend_usd "
+            "conversion; funding withheld to avoid inventing a dollar cap."
+        )
+        summary.exclusion_reasons = reasons
+        return "requires_interpretation"
 
     if summary.secondary_resolution and summary.secondary_resolution.ambiguous:
         reasons.append(summary.secondary_resolution.explanation or "Ambiguous secondary metric.")

@@ -1,0 +1,440 @@
+"""Phase 4 evidence-grounded plan synthesis pipeline.
+
+The deterministic Phase 3 decision engine remains authoritative for allocations
+and financial validation. AI layers may interpret, explain, and recommend, but
+must not directly modify validated allocation amounts or calculated metrics.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import re
+
+from .ai.config import load_provider_config
+from .ai.provider import AIProvider, create_provider
+from .ai.usage import UsageTracker
+from .ai_interpret import interpret_request_with_ai
+from .comparisons import collect_analyzed_comparisons_for_case
+from .context import CaseContext, build_case_context
+from .creative.inspect import CreativeObservation, inspect_ad_creative
+from .decision import DecisionResult, decide_for_context
+from .evidence import EvidenceStore
+from .paths import DatasetPaths
+from .peers import analyze_peers_for_case
+from .propose import propose_from_request_signals
+from .recommendations import build_creative_recommendations, public_recommendation
+from .trace import CaseTrace
+from .validate_claims import collect_known_ids_for_case, validate_output_record
+
+
+def re_search_opening(question: str | None) -> bool:
+    return bool(re.search(r"opening|timestamp|video|shot|scene|playback", question or "", re.I))
+
+
+@dataclass
+class PlanRecord:
+    """Complete internal output record with all eight official columns."""
+
+    case_id: str
+    allocations_json: list[dict[str, Any]]
+    unallocated_budget_usd: int | float
+    decision_metrics_json: list[dict[str, Any]]
+    creative_recommendations_json: list[dict[str, Any]]
+    comparisons_json: list[dict[str, Any]]
+    evidence_refs_json: list[dict[str, str]]
+    rationale: str
+    decision: DecisionResult | None = None
+    trace: CaseTrace | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    def as_csv_row(self) -> dict[str, str]:
+        def dump(value: Any) -> str:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+        return {
+            "case_id": self.case_id,
+            "allocations_json": dump(self.allocations_json),
+            "unallocated_budget_usd": str(self.unallocated_budget_usd),
+            "decision_metrics_json": dump(self.decision_metrics_json),
+            "creative_recommendations_json": dump(self.creative_recommendations_json),
+            "comparisons_json": dump(self.comparisons_json),
+            "evidence_refs_json": dump(self.evidence_refs_json),
+            "rationale": self.rationale,
+        }
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "case_id": self.case_id,
+            "allocations_json": self.allocations_json,
+            "unallocated_budget_usd": self.unallocated_budget_usd,
+            "decision_metrics_json": self.decision_metrics_json,
+            "creative_recommendations_json": self.creative_recommendations_json,
+            "comparisons_json": self.comparisons_json,
+            "evidence_refs_json": self.evidence_refs_json,
+            "rationale": self.rationale,
+            "meta": self.meta,
+        }
+
+
+def _money_out(value: Decimal) -> int | float:
+    if value == value.to_integral_value():
+        return int(value)
+    return float(value)
+
+
+def _synthesize_rationale(
+    *,
+    ctx: CaseContext,
+    decision: DecisionResult,
+    comparisons: list[dict[str, Any]],
+    recommendations: list[dict[str, Any]],
+) -> str:
+    req = ctx.request
+    parts: list[str] = []
+    parts.append(
+        f"For {req.case_id}, objective={req.objective} with budget ${req.budget_usd}; "
+        f"protect {req.secondary_metric} {req.secondary_operator} {req.secondary_limit_pct}%."
+    )
+    if decision.allocations:
+        funded = ", ".join(f"{a.ad_id}@{a.scope_id}=${a.allocation_usd}" for a in decision.allocations)
+        parts.append(f"Funded placements: {funded}.")
+        parts.append("Selected placements have confirmed primary metrics and passing secondary limits at as_of.")
+    else:
+        parts.append("No rollout allocations; remaining budget left unallocated.")
+
+    # Rejected alternatives
+    notable = []
+    for key, reasons in list(decision.candidate_rejection_reasons.items())[:6]:
+        notable.append(f"{key}: {reasons[0]}")
+    if notable:
+        parts.append("Important alternatives rejected — " + "; ".join(notable) + ".")
+
+    parts.append(f"Secondary constraint satisfied on funded rows; unallocated ${decision.unallocated_budget_usd}.")
+
+    analyzed = [c for c in comparisons if c.get("status") == "analyzed"]
+    proposed = [c for c in comparisons if c.get("status") == "proposed"]
+    if analyzed:
+        parts.append("Completed comparison(s) informed the plan: " + analyzed[0].get("finding", "")[:240])
+    if proposed:
+        parts.append(
+            "Additional evidence that would change the plan: run the proposed test — "
+            + str(proposed[0].get("decision_rule", ""))[:240]
+        )
+    if recommendations:
+        parts.append(
+            f"Creative next step: {recommendations[0].get('element')} — "
+            f"{recommendations[0].get('proposed_change', '')[:180]}"
+        )
+    parts.append(
+        "Allocations and metric values come from the deterministic decision engine; "
+        "creative/comparison narrative is evidence-grounded and does not alter booked amounts."
+    )
+    return " ".join(parts)
+
+
+def run_case_pipeline(
+    case_id: str,
+    *,
+    paths: DatasetPaths | None = None,
+    evidence: EvidenceStore | None = None,
+    provider: AIProvider | None = None,
+    prefer_sample: bool = True,
+    use_ai_interpretation: bool = True,
+    use_multimodal: bool = False,
+    inspect_peer_media: bool = False,
+    trace_dir: Path | None = None,
+) -> PlanRecord:
+    dataset = paths or DatasetPaths.from_repo_root()
+    owns = evidence is None
+    store = evidence or EvidenceStore.open(dataset)
+    usage = UsageTracker()
+    cfg = load_provider_config(repo_root=dataset.repo_root)
+    prov = provider or create_provider(cfg, usage=usage)
+    trace = CaseTrace(case_id=case_id, provider=prov.name, model=cfg.model, mode=None)
+
+    try:
+        ctx = build_case_context(case_id, paths=dataset, evidence=store, prefer_sample=prefer_sample)
+        brief_text = ctx.brief.markdown if ctx.brief else ""
+        trace.record_tool("build_case_context", {"case_id": case_id}, result_summary={"scopes": len(ctx.scopes)})
+
+        external_payload = None
+        interpret_mode = "skipped"
+        if use_ai_interpretation:
+            interp = interpret_request_with_ai(ctx.request, provider=prov, brief_text=brief_text)
+            interpret_mode = interp.provider_mode
+            trace.mode = interpret_mode
+            trace.record_tool(
+                "interpret_request_with_ai",
+                {"case_id": case_id},
+                result_summary={
+                    "mode": interp.provider_mode,
+                    "validation_errors": interp.validation_errors[:5],
+                },
+            )
+            # Only pass AI extras that survived validation; columns/regex remain authoritative.
+            external_payload = interp.constraints.as_dict()
+
+        decision = decide_for_context(ctx, store, external_constraints=external_payload)
+        trace.record_tool(
+            "decide_for_context",
+            {"case_id": case_id},
+            result_summary={
+                "allocations": len(decision.allocations),
+                "unallocated": str(decision.unallocated_budget_usd),
+            },
+        )
+
+        # Creative observations for funded + comparison-relevant ads (not all media every time).
+        funded_ad_ids = list(dict.fromkeys(a.ad_id for a in decision.allocations))
+        interesting_ad_ids = list(funded_ad_ids)
+        for s in decision.candidates or []:
+            if s.classification in {"secondary_limit_failed", "pending_evidence"} and s.ad_id not in interesting_ad_ids:
+                interesting_ad_ids.append(s.ad_id)
+            if len(interesting_ad_ids) >= 4:
+                break
+
+        cache_dir = dataset.repo_root / "code" / "caches" / "creative"
+        observations: dict[str, CreativeObservation] = {}
+        for ad_id in interesting_ad_ids:
+            ad = store.get_ad(ad_id)
+            if not ad:
+                continue
+            # Choose a representative scope for audience language context.
+            scope = next((s for s in ctx.scopes if s.get("eligible") in (1, "1", True)), None)
+            obs = inspect_ad_creative(
+                ad,
+                paths=dataset,
+                scope=scope,
+                provider=prov if use_multimodal else None,
+                use_multimodal=use_multimodal,
+                cache_dir=cache_dir,
+                case_id=case_id,
+                as_of=ctx.request.as_of,
+                model_name=cfg.model,
+            )
+            observations[ad_id] = obs
+            trace.record_tool(
+                "inspect_ad_creative",
+                {"ad_id": ad_id, "use_multimodal": use_multimodal},
+                result_summary={"assets": len(obs.assets), "cache_key": obs.cache_key},
+            )
+
+        delivery_ids = sorted(
+            {
+                did
+                for s in (decision.candidates or [])
+                for did in s.delivery_ids
+            }
+        )
+        ads_by_id = {a["ad_id"]: a for a in ctx.campaign_ads + ctx.peer_ads}
+        analyzed = collect_analyzed_comparisons_for_case(
+            delivery_ids=delivery_ids,
+            request=ctx.request,
+            evidence=store,
+            ads_by_id=ads_by_id,
+        )
+        trace.record_tool(
+            "collect_analyzed_comparisons",
+            {"delivery_count": len(delivery_ids)},
+            result_summary={"analyzed": len(analyzed)},
+        )
+
+        peer_summaries = [s for s in (decision.candidates or []) if s.ad_source == "peer"]
+        client_summaries = [s for s in (decision.candidates or []) if s.ad_source != "peer"]
+        peer_assessments = analyze_peers_for_case(
+            peer_summaries=peer_summaries,
+            client_summaries=client_summaries,
+            request=ctx.request,
+            evidence=store,
+            paths=dataset,
+            inspect_media=inspect_peer_media,
+        )
+
+        from .constraints import RequestConstraints
+
+        constraints = decision.constraints or RequestConstraints()
+        # Ensure observations exist for recommendation focus ads (including unfunded opening tests).
+        for ad_id in interesting_ad_ids:
+            if ad_id in observations:
+                continue
+            ad = store.get_ad(ad_id)
+            if not ad:
+                continue
+            scope = next((s for s in ctx.scopes if s.get("eligible") in (1, "1", True)), None)
+            observations[ad_id] = inspect_ad_creative(
+                ad,
+                paths=dataset,
+                scope=scope,
+                provider=None,
+                use_multimodal=False,
+                cache_dir=cache_dir,
+                case_id=case_id,
+                as_of=ctx.request.as_of,
+            )
+
+        # For opening/video questions with no funded ads, include campaign ads that have segments.
+        if re_search_opening(ctx.request.question) and not funded_ad_ids:
+            for ad in ctx.campaign_ads:
+                aid = str(ad["ad_id"])
+                if aid in interesting_ad_ids:
+                    continue
+                dels = store.get_deliveries_by_ad(aid, as_of=ctx.request.as_of)
+                segs = store.get_video_segments_for_deliveries(
+                    [str(d["delivery_id"]) for d in dels], as_of=ctx.request.as_of
+                )
+                if segs:
+                    interesting_ad_ids.append(aid)
+                    if aid not in observations:
+                        observations[aid] = inspect_ad_creative(
+                            ad,
+                            paths=dataset,
+                            use_multimodal=False,
+                            cache_dir=cache_dir,
+                            case_id=case_id,
+                            as_of=ctx.request.as_of,
+                        )
+                    break
+
+        creative_recs = build_creative_recommendations(
+            request=ctx.request,
+            evidence=store,
+            funded_ad_ids=funded_ad_ids or interesting_ad_ids[:1],
+            observations=observations,
+            peer_assessments=peer_assessments,
+            candidate_ad_ids=interesting_ad_ids,
+        )
+        creative_recs = [public_recommendation(r) for r in creative_recs]
+
+        proposed = propose_from_request_signals(
+            request=ctx.request,
+            constraints=constraints,
+            unallocated_after_rollout_usd=decision.unallocated_budget_usd,
+            funded_ad_ids=funded_ad_ids,
+            creative_hints=creative_recs,
+        )
+
+        # Strip internal fields from analyzed comparisons for output.
+        comparisons_out: list[dict[str, Any]] = []
+        for cmp in analyzed:
+            public = {k: v for k, v in cmp.items() if not k.startswith("_")}
+            comparisons_out.append(public)
+        comparisons_out.extend(proposed)
+
+        # Evidence refs: keep decision refs + comparison/creative sources.
+        refs = list(decision.evidence_refs)
+        for cmp in analyzed:
+            for eid in cmp.get("_evidence_ids") or []:
+                refs.append({"source_id": eid, "detail": f"Supports analyzed comparison {cmp.get('comparison_id')}"})
+            if cmp.get("comparison_id"):
+                refs.append(
+                    {
+                        "source_id": str(cmp["comparison_id"]),
+                        "detail": "Completed A/B comparison design and arm deliveries.",
+                    }
+                )
+        for rec in creative_recs:
+            if rec.get("source_id"):
+                refs.append(
+                    {
+                        "source_id": str(rec["source_id"]),
+                        "detail": f"Supports creative recommendation ({rec.get('element')}).",
+                    }
+                )
+            if rec.get("ad_variant_id"):
+                refs.append(
+                    {
+                        "source_id": str(rec["ad_variant_id"]),
+                        "detail": "Creative catalog source for recommendation.",
+                    }
+                )
+        seen: set[str] = set()
+        uniq_refs: list[dict[str, str]] = []
+        for ref in refs:
+            sid = str(ref.get("source_id"))
+            if sid in seen:
+                continue
+            seen.add(sid)
+            uniq_refs.append({"source_id": sid, "detail": str(ref.get("detail") or "")})
+
+        rationale = _synthesize_rationale(
+            ctx=ctx,
+            decision=decision,
+            comparisons=comparisons_out,
+            recommendations=creative_recs,
+        )
+
+        record = PlanRecord(
+            case_id=case_id,
+            allocations_json=decision.allocations_json(),
+            unallocated_budget_usd=_money_out(decision.unallocated_budget_usd),
+            decision_metrics_json=decision.decision_metrics,
+            creative_recommendations_json=creative_recs,
+            comparisons_json=comparisons_out,
+            evidence_refs_json=uniq_refs,
+            rationale=rationale,
+            decision=decision,
+            trace=trace,
+            meta={
+                "provider": prov.name,
+                "interpret_mode": interpret_mode,
+                "use_multimodal": use_multimodal,
+                "peer_count": len(peer_assessments),
+            },
+        )
+
+        known = collect_known_ids_for_case(
+            store,
+            request=ctx.request,
+            delivery_ids=delivery_ids,
+            ad_ids=[a["ad_id"] for a in ctx.campaign_ads + ctx.peer_ads],
+            scope_ids=ctx.scope_ids(),
+        )
+        validation = validate_output_record(
+            record.as_dict(),
+            request=ctx.request,
+            evidence=store,
+            paths=dataset,
+            known_ids=known,
+        )
+        # Soft-filter invented source ids rather than silently accepting them.
+        if not validation.ok:
+            bad = {e.split(": ", 1)[-1] for e in validation.errors if "source_id" in e}
+            if bad:
+                record.evidence_refs_json = [r for r in record.evidence_refs_json if r["source_id"] not in bad]
+                validation = validate_output_record(
+                    record.as_dict(),
+                    request=ctx.request,
+                    evidence=store,
+                    paths=dataset,
+                    known_ids=known,
+                )
+
+        trace.apply_usage(usage)
+        # Deterministic fallback / no live calls → report zero model calls.
+        if interpret_mode == "deterministic_fallback" and not use_multimodal:
+            # Usage tracker may still record fallback events with source=none; model_calls already excludes those.
+            pass
+        trace.validation = validation.as_dict()
+        trace.evidence_ids = [r["source_id"] for r in record.evidence_refs_json[:50]]
+        trace.final_result = {
+            "allocations": record.allocations_json,
+            "unallocated_budget_usd": record.unallocated_budget_usd,
+            "creative_count": len(record.creative_recommendations_json),
+            "comparison_count": len(record.comparisons_json),
+        }
+        if validation.errors:
+            trace.errors.extend(validation.errors)
+        if trace_dir is not None:
+            trace.write_json(Path(trace_dir) / f"{case_id}.json")
+
+        record.meta["validation"] = validation.as_dict()
+        record.meta["usage"] = usage.as_dict()
+        return record
+    finally:
+        if owns:
+            store.close()

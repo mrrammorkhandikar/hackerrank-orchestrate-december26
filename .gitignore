@@ -53,6 +53,10 @@ code/docs/_tmp*
 *.tmp
 *.temp
 .cache/
+code/caches/
+**/caches/ai/
+**/caches/creative/
+**/.frames_cache/
 
 # Agent / Cursor local
 agent-transcripts/

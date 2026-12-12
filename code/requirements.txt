@@ -1,0 +1,11 @@
+# Optional Phase 4 dependencies (stdlib-only path works without these).
+# Install when enabling live providers or richer image metadata.
+
+# Official OpenAI SDK (Python 3.13 compatible releases)
+openai>=1.40.0
+
+# Official Google Gen AI SDK
+google-genai>=1.0.0
+
+# Image dimensions / safe resize
+Pillow>=10.0.0

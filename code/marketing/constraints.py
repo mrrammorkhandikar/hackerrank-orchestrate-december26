@@ -43,8 +43,9 @@ class StructuredConstraint:
 class RequestConstraints:
     """Machine-readable constraints for the allocation engine.
 
-    A future LLM interpreter can populate the same structure via
-    ``RequestConstraints.from_external``.
+    An LLM interpreter can populate the same structure via
+    ``RequestConstraints.from_external``. AI-only fields never override
+    authoritative dataset eligibility, budget, or as_of cutoff rules.
     """
 
     hold_all_funding: bool = False
@@ -61,6 +62,13 @@ class RequestConstraints:
     measurement_window_days: int | None = None
     items: list[StructuredConstraint] = field(default_factory=list)
     unresolved: list[StructuredConstraint] = field(default_factory=list)
+    # Phase 4 extensions (validated AI / NL extras)
+    creative_observation_requirements: list[dict[str, Any]] = field(default_factory=list)
+    ab_comparison_requirements: list[dict[str, Any]] = field(default_factory=list)
+    peer_benchmark_requirements: list[dict[str, Any]] = field(default_factory=list)
+    proposed_test: dict[str, Any] | None = None
+    excerpts: list[dict[str, str]] = field(default_factory=list)
+    block_funding_on_unresolved: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +86,12 @@ class RequestConstraints:
             "ad_economics": list(self.ad_economics),
             "stress_tests": list(self.stress_tests),
             "measurement_window_days": self.measurement_window_days,
+            "creative_observation_requirements": list(self.creative_observation_requirements),
+            "ab_comparison_requirements": list(self.ab_comparison_requirements),
+            "peer_benchmark_requirements": list(self.peer_benchmark_requirements),
+            "proposed_test": self.proposed_test,
+            "excerpts": list(self.excerpts),
+            "block_funding_on_unresolved": self.block_funding_on_unresolved,
             "items": [
                 {
                     "kind": c.kind,
@@ -110,6 +124,7 @@ class RequestConstraints:
         rc.require_positive_contribution = bool(payload.get("require_positive_contribution", False))
         rc.allow_partial_window = bool(payload.get("allow_partial_window", False))
         rc.allow_projected = bool(payload.get("allow_projected", False))
+        rc.block_funding_on_unresolved = bool(payload.get("block_funding_on_unresolved", False))
         for key in ("min_total_spend_usd", "max_total_spend_usd", "allocation_increment_usd"):
             if payload.get(key) is not None:
                 setattr(rc, key, Decimal(str(payload[key])))
@@ -119,6 +134,11 @@ class RequestConstraints:
         rc.stress_tests = list(payload.get("stress_tests") or [])
         if payload.get("measurement_window_days") is not None:
             rc.measurement_window_days = int(payload["measurement_window_days"])
+        rc.creative_observation_requirements = list(payload.get("creative_observation_requirements") or [])
+        rc.ab_comparison_requirements = list(payload.get("ab_comparison_requirements") or [])
+        rc.peer_benchmark_requirements = list(payload.get("peer_benchmark_requirements") or [])
+        rc.proposed_test = payload.get("proposed_test")
+        rc.excerpts = list(payload.get("excerpts") or [])
         for item in payload.get("items") or []:
             rc.items.append(
                 StructuredConstraint(
@@ -142,6 +162,19 @@ class RequestConstraints:
                 )
             )
         return rc
+
+    def funding_blocked_by_unresolved(self) -> bool:
+        """True when unresolved funding-like constraints must not silently permit spend."""
+        if self.block_funding_on_unresolved and self.unresolved:
+            return True
+        funding_kinds = {
+            "fixed_booking",
+            "shared_spend_cap",
+            "min_spend",
+            "max_spend",
+            "hold_or_no_funding",
+        }
+        return any(u.kind in funding_kinds for u in self.unresolved)
 
 
 _HOLD_PATTERNS = (

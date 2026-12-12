@@ -1,4 +1,4 @@
-"""Marketing campaign decision toolkit (Phase 2 evidence + Phase 3 decisions)."""
+"""Marketing campaign decision toolkit (Phases 2–4)."""
 
 from .aggregate import AdScopeEvidence, collect_case_evidence
 from .briefs import load_campaign_brief, load_campaign_brief_by_id
@@ -18,6 +18,7 @@ from .metrics import (
 )
 from .optimize import AllocationLine, OptimizationResult, optimize_budget
 from .paths import DatasetPaths, resolve_repo_root
+from .pipeline import PlanRecord, run_case_pipeline
 from .requests_loader import load_requests, load_sample_requests, load_scored_requests
 from .validate import AllocationValidationResult, validate_allocation_record
 
@@ -33,6 +34,7 @@ __all__ = [
     "MetricResolution",
     "MetricResult",
     "OptimizationResult",
+    "PlanRecord",
     "RequestConstraints",
     "build_case_context",
     "check_secondary_limit",
@@ -52,6 +54,7 @@ __all__ = [
     "optimize_budget",
     "resolve_repo_root",
     "resolve_secondary_metric",
+    "run_case_pipeline",
     "secondary_rate",
     "validate_allocation_record",
 ]

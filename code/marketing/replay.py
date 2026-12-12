@@ -153,9 +153,24 @@ def compare_decision_to_gold(
             cmp.categories.append("secondary_constraint_violation")
 
     # Compare primary/secondary values for overlapping ad-scope keys when both confirmed.
+    # Also flag required gold metric entries that are missing from the generated plan.
     gold_by = {
         (m.get("ad_variant_id"), (m.get("scope") or {}).get("scope_id")): m for m in gold_metrics
     }
+    gen_by = {
+        (m.get("ad_variant_id"), (m.get("scope") or {}).get("scope_id")): m for m in gen_metrics
+    }
+    missing_required_metrics: list[str] = []
+    for key, g in gold_by.items():
+        # Required when gold lists a funded placement metric or any confirmed primary.
+        gold_is_funded = key in {(a, s) for a, s, _ in (_alloc_key(i) for i in gold_alloc)}
+        gp = g.get("primary") or {}
+        if gold_is_funded or gp.get("status") == "confirmed":
+            if key not in gen_by:
+                missing_required_metrics.append(f"{key[0]}@{key[1]}")
+                cmp.metric_mismatch = True
+    cmp.details["missing_required_metrics"] = missing_required_metrics
+
     for m in gen_metrics:
         key = (m.get("ad_variant_id"), (m.get("scope") or {}).get("scope_id"))
         g = gold_by.get(key)
@@ -177,6 +192,8 @@ def compare_decision_to_gold(
                 cmp.metric_mismatch = True
     if cmp.metric_mismatch:
         cmp.categories.append("metric_reconstruction_mismatch")
+    if missing_required_metrics:
+        cmp.categories.append("missing_required_metric_entries")
 
     if cmp.unresolved_constraints:
         cmp.categories.append("unresolved_request_constraints")
