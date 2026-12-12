@@ -9,8 +9,9 @@ from __future__ import annotations
 from typing import Any
 
 # Conservative per-call token budgets used BEFORE a provider request when
-# actual token counts are not yet known. Intentionally high for multimodal.
-CONSERVATIVE_INPUT_TOKENS = 24_000
+# actual token counts are not yet known. Sized for multimodal prompts plus
+# multiple video stills in one request (overestimate preferred for SpendGuard).
+CONSERVATIVE_INPUT_TOKENS = 48_000
 CONSERVATIVE_OUTPUT_TOKENS = 1_024
 
 # Soft output bound requested from the provider when supported.

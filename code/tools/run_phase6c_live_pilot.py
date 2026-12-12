@@ -39,12 +39,27 @@ def _load_dotenv(path: Path) -> None:
 
 
 def _redact(obj):
-    """Recursively redact credential-like strings for safe JSON dumps."""
+    """Recursively redact credential-like strings for safe JSON dumps.
+
+    Does NOT redact usage counters such as input_tokens / output_tokens.
+    """
+    credential_keys = {
+        "api_key",
+        "google_api_key",
+        "gemini_api_key",
+        "openai_api_key",
+        "access_token",
+        "refresh_token",
+        "password",
+        "secret",
+        "authorization",
+        "bearer",
+    }
     if isinstance(obj, dict):
         out = {}
         for k, v in obj.items():
             kl = str(k).lower()
-            if any(x in kl for x in ("key", "token", "secret", "password", "authorization")):
+            if kl in credential_keys or kl.endswith("_api_key") or kl.endswith("_secret"):
                 out[k] = "***REDACTED***"
             else:
                 out[k] = _redact(v)
@@ -374,12 +389,31 @@ def main() -> int:
         if "GOOGLE_API_KEY=" in text and re.search(r"GOOGLE_API_KEY=\S+", text):
             redaction_issues.append(tr.name)
 
+    failure_details = []
+    for cid, res in (batch.results or {}).items():
+        if res is None or res.success:
+            continue
+        err = str(res.error or "unknown")
+        err = re.sub(r"(AIza[0-9A-Za-z_\-]{10,}|sk-[A-Za-z0-9_\-]{10,})", "***", err)[:800]
+        failure_details.append(
+            {
+                "case_id": cid,
+                "error": err,
+                "retries": res.retries,
+                "elapsed_seconds": res.elapsed_seconds,
+            }
+        )
+    (out_dir / "pilot_failures.json").write_text(
+        json.dumps(failure_details, indent=2), encoding="utf-8"
+    )
+
     usage_summary = usage.as_dict()
     report["pilot"] = {
         "success": len(batch.failures) == 0,
         "case_ids": case_ids,
         "success_count": len(batch.ordered_records),
         "failures": batch.failures,
+        "failure_details": failure_details,
         "elapsed_seconds": pilot_elapsed,
         "output_path": str(batch.output_path) if batch.output_path else None,
         "spend_guard_final": guard.snapshot(),
