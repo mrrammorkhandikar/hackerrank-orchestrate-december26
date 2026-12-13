@@ -1,7 +1,7 @@
-# Phase 6D Targeted Hybrid Independent Evaluation
+# Independent Agent Evaluation
 
-**Run label:** phase6d_hybrid_v2
-**Generated (UTC):** 2026-12-12T18:44:06.435168+00:00
+**Run label:** phase6d1-semantic-500
+**Generated (UTC):** 2026-12-13T10:07:11.185665+00:00
 **Cases evaluated:** 500
 
 ## Verdict distribution
@@ -17,8 +17,8 @@
 
 ## Run summary
 
-- **input_csv:** code\dev_outputs\phase6d_hybrid_candidate\live_run_v2\output_candidate.csv
-- **elapsed_seconds:** 9.164
+- **input_csv:** code\dev_outputs\phase6d1_semantic_candidate\output_candidate.csv
+- **elapsed_seconds:** 23.336
 - **prefer_sample:** False
 
 ## Aggregation rules
@@ -210,8 +210,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_92, delivery_1974, delivery_1976, outcome-report_4148, outcome-report_4152, secondary-report_2041, secondary-report_2043
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_92, ad_95, delivery_1974, delivery_1976, outcome-report_4148, outcome-report_4152, secondary-report_2041, secondary-report_2043
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_70
 
@@ -231,8 +231,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_85, delivery_1981, delivery_1983, outcome-report_4163, outcome-report_4167, secondary-report_2047, secondary-report_2049
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_85, ad_88, delivery_1981, delivery_1983, outcome-report_4163, outcome-report_4167, secondary-report_2047, secondary-report_2049
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_73
 
@@ -274,7 +274,7 @@
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
 - **Source IDs:** ab-test_78, ad-limit_923, ad-limit_927, ad_219, delivery_1992, delivery_1994, outcome-report_4190, outcome-report_5270, outcome-report_5271, secondary-report_2056, secondary-report_2057, secondary-report_2058
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_80
 
@@ -406,15 +406,15 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_117, delivery_2011, delivery_2013, outcome-report_4225, outcome-report_4229, secondary-report_2074, secondary-report_2076
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_117, ad_119, delivery_2011, delivery_2013, outcome-report_4225, outcome-report_4229, secondary-report_2074, secondary-report_2076
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_107
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ab-test_107, ad_156, delivery_574, delivery_575, delivery_576, outcome-report_1202, outcome-report_1204, outcome-report_1206, outcome-report_1208, secondary-report_664, secondary-report_665, secondary-report_666, secondary-report_667
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ab-test_107, delivery_574, delivery_575, delivery_576, outcome-report_1202, outcome-report_1204, outcome-report_1206, outcome-report_1208, secondary-report_664, secondary-report_665, secondary-report_666, secondary-report_667
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_109
 
@@ -546,8 +546,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_09, delivery_2021, delivery_2023, outcome-report_4246, outcome-report_4250, secondary-report_2083, secondary-report_2085
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_09, ad_10, delivery_2021, delivery_2023, outcome-report_4246, outcome-report_4250, secondary-report_2083, secondary-report_2085
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_132
 
@@ -707,8 +707,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_21, delivery_2047, delivery_2049, outcome-report_4301, outcome-report_4305, secondary-report_2104, secondary-report_2106
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_20, ad_21, delivery_2047, delivery_2049, outcome-report_4301, outcome-report_4305, secondary-report_2104, secondary-report_2106
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_161
 
@@ -763,8 +763,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_107, delivery_2054, delivery_2056, outcome-report_4316, outcome-report_4320, secondary-report_2110, secondary-report_2112
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_107, ad_109, delivery_2054, delivery_2056, outcome-report_4316, outcome-report_4320, secondary-report_2110, secondary-report_2112
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_171
 
@@ -798,8 +798,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_41, delivery_2061, delivery_2063, outcome-report_4331, outcome-report_4335, secondary-report_2116, secondary-report_2118
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_41, ad_44, delivery_2061, delivery_2063, outcome-report_4331, outcome-report_4335, secondary-report_2116, secondary-report_2118
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_177
 
@@ -854,8 +854,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad-limit_664, ad-limit_665, ad_33, delivery_2065, delivery_2067, outcome-report_4340, outcome-report_4344, secondary-report_2119, secondary-report_2121
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad-limit_664, ad-limit_665, delivery_2065, delivery_2067, outcome-report_4340, outcome-report_4344, secondary-report_2119, secondary-report_2121
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_189
 
@@ -868,8 +868,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_102, delivery_2068, delivery_2070, delivery_2071, outcome-report_4346, outcome-report_4350, secondary-report_2122, secondary-report_2124
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_102, ad_105, delivery_2068, delivery_2070, delivery_2071, outcome-report_4346, outcome-report_4350, secondary-report_2122, secondary-report_2124
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_191
 
@@ -889,8 +889,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_102, delivery_2075, delivery_2077, delivery_2078, outcome-report_4360, outcome-report_4364, secondary-report_2128, secondary-report_2130
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_102, ad_105, delivery_2075, delivery_2077, delivery_2078, outcome-report_4360, outcome-report_4364, secondary-report_2128, secondary-report_2130
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_195
 
@@ -1099,8 +1099,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_21, delivery_2093, delivery_2095, outcome-report_4397, outcome-report_4401, secondary-report_2143, secondary-report_2145
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_20, ad_21, delivery_2093, delivery_2095, outcome-report_4397, outcome-report_4401, secondary-report_2143, secondary-report_2145
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_231
 
@@ -1141,8 +1141,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad-limit_628, ad-limit_629, delivery_2098, delivery_2099, outcome-report_4408, outcome-report_4410, secondary-report_2147, secondary-report_2148
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad-limit_628, ad-limit_629, ad_13, delivery_2098, delivery_2099, outcome-report_4408, outcome-report_4410, secondary-report_2147, secondary-report_2148
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_237
 
@@ -1366,7 +1366,7 @@
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
 - **Source IDs:** ad_75, ad_76, delivery_719, delivery_720, delivery_721, outcome-report_1494, outcome-report_1496, outcome-report_1498, secondary-report_816, secondary-report_817, secondary-report_818
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_276
 
@@ -1394,14 +1394,14 @@
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
 - **Source IDs:** ad-limit_746, ad-limit_748, delivery_1031, delivery_1032, delivery_1033, outcome-report_2130, outcome-report_2132, outcome-report_2135, secondary-report_1100, secondary-report_1101, secondary-report_1102
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, collect_analyzed_comparisons
 
 ### case_283
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_41, delivery_2140, delivery_2142, outcome-report_4494, outcome-report_4498, secondary-report_2185, secondary-report_2187
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_41, ad_44, delivery_2140, delivery_2142, outcome-report_4494, outcome-report_4498, secondary-report_2185, secondary-report_2187
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_285
 
@@ -1498,8 +1498,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_107, delivery_2156, delivery_2158, outcome-report_4529, outcome-report_4533, secondary-report_2197, secondary-report_2199
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_107, ad_109, delivery_2156, delivery_2158, outcome-report_4529, outcome-report_4533, secondary-report_2197, secondary-report_2199
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_302
 
@@ -1687,8 +1687,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_85, delivery_2184, delivery_2186, outcome-report_4588, outcome-report_4592, secondary-report_2221, secondary-report_2223
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_85, ad_88, delivery_2184, delivery_2186, outcome-report_4588, outcome-report_4592, secondary-report_2221, secondary-report_2223
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_332
 
@@ -1841,8 +1841,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_117, delivery_2200, delivery_2202, outcome-report_4622, outcome-report_4626, secondary-report_2233, secondary-report_2235
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_117, ad_119, delivery_2200, delivery_2202, outcome-report_4622, outcome-report_4626, secondary-report_2233, secondary-report_2235
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_360
 
@@ -1904,8 +1904,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_75, delivery_2208, delivery_2210, outcome-report_4640, outcome-report_4644, secondary-report_2239, secondary-report_2241
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_75, ad_77, delivery_2208, delivery_2210, outcome-report_4640, outcome-report_4644, secondary-report_2239, secondary-report_2241
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_372
 
@@ -1939,8 +1939,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_13, delivery_2215, delivery_2217, outcome-report_4655, outcome-report_4659, secondary-report_2245, secondary-report_2247
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_13, ad_17, delivery_2215, delivery_2217, outcome-report_4655, outcome-report_4659, secondary-report_2245, secondary-report_2247
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_378
 
@@ -1981,8 +1981,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_92, delivery_2222, delivery_2224, outcome-report_4670, outcome-report_4674, secondary-report_2251, secondary-report_2253
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_92, ad_95, delivery_2222, delivery_2224, outcome-report_4670, outcome-report_4674, secondary-report_2251, secondary-report_2253
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_385
 
@@ -2667,8 +2667,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_09, delivery_2287, delivery_2289, outcome-report_4803, outcome-report_4807, secondary-report_2308, secondary-report_2310
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_09, ad_10, delivery_2287, delivery_2289, outcome-report_4803, outcome-report_4807, secondary-report_2308, secondary-report_2310
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_495
 
@@ -2794,7 +2794,7 @@
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
 - **Source IDs:** ad-limit_764, ad-limit_766, delivery_1218, delivery_1219, delivery_1220, outcome-report_2550, outcome-report_2551, outcome-report_2553, secondary-report_1287, secondary-report_1288, secondary-report_1289
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, collect_analyzed_comparisons
 
 ### case_519
 
@@ -3207,7 +3207,7 @@
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
 - **Source IDs:** ab-test_588, ad-limit_929, ad-limit_933, ad_219, delivery_2336, delivery_2338, outcome-report_4910, outcome-report_5272, outcome-report_5273, secondary-report_2350, secondary-report_2351, secondary-report_2352
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_589
 
@@ -3255,8 +3255,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ab-test_596, ad_41, delivery_577, delivery_579, delivery_580, outcome-report_1210, outcome-report_1212, outcome-report_1214, outcome-report_1216, secondary-report_668, secondary-report_669, secondary-report_670, secondary-report_671
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ab-test_596, delivery_577, delivery_579, delivery_580, outcome-report_1210, outcome-report_1212, outcome-report_1214, outcome-report_1216, secondary-report_668, secondary-report_669, secondary-report_670, secondary-report_671
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_597
 
@@ -3290,8 +3290,8 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ad_13, delivery_2345, delivery_2347, outcome-report_4924, outcome-report_4928, secondary-report_2359, secondary-report_2361
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ad_13, ad_17, delivery_2345, delivery_2347, outcome-report_4924, outcome-report_4928, secondary-report_2359, secondary-report_2361
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_602
 
@@ -3354,7 +3354,7 @@
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
 - **Source IDs:** ad_123, delivery_2357, delivery_2359, outcome-report_4950, outcome-report_4954, secondary-report_2368, secondary-report_2370
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_611
 
@@ -3528,13 +3528,13 @@
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ab-test_642, ad_107, delivery_2482, delivery_2483, delivery_2484, outcome-report_5200, outcome-report_5202, outcome-report_5204, secondary-report_2493, secondary-report_2494, secondary-report_2495
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ab-test_642, ad_107, ad_191, delivery_2482, delivery_2483, delivery_2484, outcome-report_5200, outcome-report_5202, outcome-report_5204, secondary-report_2493, secondary-report_2494, secondary-report_2495
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, inspect_ad_creative, collect_analyzed_comparisons
 
 ### case_643
 
 - **Overall:** PASS | **Evidence:** PASS | **Reasoning:** PASS | **Decision:** PASS
 - **Severity:** none
-- **Source IDs:** ab-test_643, ad_107, delivery_2485, delivery_2486, delivery_2487, outcome-report_5206, outcome-report_5208, outcome-report_5210, secondary-report_2496, secondary-report_2497, secondary-report_2498
-- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, interpret_request_with_ai, decide_for_context, inspect_ad_creative, inspect_ad_creative, collect_analyzed_comparisons, synthesize_plan_with_ai
+- **Source IDs:** ab-test_643, ad_107, ad_191, delivery_2485, delivery_2486, delivery_2487, outcome-report_5206, outcome-report_5208, outcome-report_5210, secondary-report_2496, secondary-report_2497, secondary-report_2498
+- **Trace steps:** reconstructed_case_context, independent_db_metric_checks, crosscheck_decide_for_context, brief_loaded, build_case_context, classify_route, decide_for_context, inspect_ad_creative, inspect_ad_creative, collect_analyzed_comparisons
 

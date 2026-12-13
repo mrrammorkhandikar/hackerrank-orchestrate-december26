@@ -121,13 +121,26 @@ python code/docs/_phase6d1_validate_candidate.py
 python code/evaluation/main.py --input code/dev_outputs/phase6d1_semantic_candidate/output_candidate.csv --scored --trace-dir code/dev_outputs/phase6d1_semantic_candidate/traces/scored --report code/dev_outputs/phase6d1_semantic_candidate/evaluation/evaluation.md --usage-report code/dev_outputs/phase6d1_semantic_candidate/evaluation/usage_report.md --run-label phase6d1-semantic-500
 ```
 
-See `code/docs/PHASE_6D1_SEMANTIC_CORRECTIONS.md`. Promote the candidate to root only after Phase 6E packaging authorization.
+See `code/docs/PHASE_6D1_SEMANTIC_CORRECTIONS.md` and `code/docs/PHASE_6E_SUBMISSION_REPORT.md`.
 
-Deterministic-only reproduction (no live AI):
+### Reproducing the submitted corrected algorithm (no paid calls)
+
+The submitted `output.csv` is the Phase 6D hybrid financial lock plus Phase 6D.1 deterministic semantic corrections (31 cases). **No paid reproduction calls are authorized** for packaging checks.
 
 ```bash
-python code/main.py --scored --all --deterministic --output output.csv --trace-dir code/caches/traces/scored --checkpoint-dir code/caches/checkpoints_scored --json-summary code/caches/scored_batch_summary.json
+set MARKETING_AI_ALLOW_PAID=0
+python code/tools/run_phase6d1_semantic_corrections.py
+# then promote validated candidate → root output.csv / evaluation / traces (Phase 6E)
 ```
+
+Generalizable offline deterministic replay from the original `dataset/` (does **not** replay historical Gemini prose):
+
+```bash
+set MARKETING_AI_ALLOW_PAID=0
+python main.py --scored --all --deterministic --output ../smoke_output.csv --trace-dir traces/smoke --repo-root <path-to-challenge-checkout-with-dataset>
+```
+
+**Nondeterminism note:** Re-running the authorized hybrid live path would call Gemini again and will **not** bitwise-reproduce the 94 retained AI-authored rationales/creatives. Financial fields remain deterministic under the financial lock. Prefer the Phase 6D.1 merge workflow (or the submitted CSV) when validating the packaged solution without paid calls.
 
 Do not hand-edit `output.csv`. If validation fails, fix the solution and rerun through the API.
 

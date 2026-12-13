@@ -300,10 +300,17 @@ def main() -> int:
                 },
             }
 
-    # Assemble full 500-row candidate
+    # Assemble full 500-row candidate in marketing_requests.csv order (not lex sort).
+    scored_order_path = paths.dataset_dir / "marketing_requests.csv"
+    with scored_order_path.open(encoding="utf-8", newline="") as f:
+        request_order = [r["case_id"] for r in csv.DictReader(f) if r.get("case_id")]
+    if len(request_order) != len(hybrid_by_id) or set(request_order) != set(hybrid_by_id):
+        print("ERROR: scored request order does not match hybrid case coverage", file=sys.stderr)
+        return 2
+
     candidate_records: list[dict[str, Any]] = []
-    for row in sorted(hybrid_rows, key=lambda r: r["case_id"]):
-        cid = row["case_id"]
+    for cid in request_order:
+        row = hybrid_by_id[cid]
         if cid in regenerated:
             candidate_records.append(regenerated[cid]["record"])
         else:
